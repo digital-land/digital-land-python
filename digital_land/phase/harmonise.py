@@ -145,6 +145,15 @@ FIELD_DECIMAL_LIMITS = {
     ("brownfield-land", "Hectares"): HECTARE_LIMITS,
 }
 
+# (min field, max field) pairs where the max value must not be less than the min value
+# brownfield-land lists both its column names and the fields they are migrated to
+FIELD_MIN_MAX_PAIRS = {
+    "brownfield-land": [
+        ("NetDwellingsRangeFrom", "NetDwellingsRangeTo"),
+        ("minimum-net-dwellings", "maximum-net-dwellings"),
+    ],
+}
+
 
 class HarmonisePhase(Phase):
     def __init__(
@@ -336,6 +345,20 @@ class HarmonisePhase(Phase):
                             "",
                             f"{field} missing",
                         )
+
+            # check max values are not less than min values
+            # only when both are given - invalid values have already been blanked
+            for min_field, max_field in FIELD_MIN_MAX_PAIRS.get(self.dataset, []):
+                min_value = o.get(min_field, "")
+                max_value = o.get(max_field, "")
+                if min_value and max_value and int(max_value) < int(min_value):
+                    self.issues.log_issue(
+                        max_field,
+                        "max less than min",
+                        max_value,
+                        f"{max_field} ({max_value}) must not be less than "
+                        f"{min_field} ({min_value})",
+                    )
 
             # migrate wikipedia URLs to a reference compatible with dbpedia CURIEs with a wikipedia-en prefix
             if row.get("wikipedia", "").startswith("http"):
