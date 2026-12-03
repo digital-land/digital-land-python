@@ -1,5 +1,5 @@
 import pytest
-from digital_land.log import DatasetResourceLog, IssueLog
+from digital_land.log import ConvertedResourceLog, DatasetResourceLog, IssueLog
 from unittest.mock import patch, mock_open
 import pandas as pd
 
@@ -120,3 +120,28 @@ def test_dataset_resource_log_new_fields_included_in_add():
     assert log.rows[0]["code-version"] == "1.2.3"
     assert log.rows[0]["config-hash"] == "abc123"
     assert log.rows[0]["specification-hash"] == "def456"
+
+
+def test_converted_resource_log_set_status_changes_recorded_status():
+    log = ConvertedResourceLog(dataset="test-dataset", resource="abc")
+    log.add(elapsed=0.1, status=ConvertedResourceLog.Success)
+
+    log.set_status(ConvertedResourceLog.Empty)
+
+    assert log.rows == [
+        {
+            "dataset": "test-dataset",
+            "resource": "abc",
+            "elapsed": 0.1,
+            "status": "empty",
+            "exception": "",
+        }
+    ]
+
+
+def test_converted_resource_log_set_status_without_a_row_does_nothing():
+    log = ConvertedResourceLog(dataset="test-dataset", resource="abc")
+
+    log.set_status(ConvertedResourceLog.NotData)
+
+    assert log.rows == []
