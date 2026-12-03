@@ -534,3 +534,78 @@ def test_harmonise_hectare_limits_only_apply_to_brownfield_land():
     assert h.decimal_limits("hectares") == {}
     assert h.harmonise_field("hectares", "44000") == "44000"
     assert issues.rows == []
+
+
+@pytest.mark.parametrize(
+    "min_field,max_field",
+    [
+        ("NetDwellingsRangeFrom", "NetDwellingsRangeTo"),
+        ("minimum-net-dwellings", "maximum-net-dwellings"),
+    ],
+)
+def test_harmonise_brownfield_max_less_than_min(min_field, max_field):
+    issues = IssueLog()
+    h = HarmonisePhase(
+        field_datatype_map={min_field: "integer", max_field: "integer"},
+        issues=issues,
+        dataset="brownfield-land",
+    )
+    reader = FakeDictReader([{min_field: "10", max_field: "5"}])
+
+    output = list(h.process(reader))
+
+    assert output[0]["row"] == {min_field: "10", max_field: "5"}, "values unchanged"
+    assert len(issues.rows) == 1
+    assert issues.rows[0]["field"] == max_field
+    assert issues.rows[0]["issue-type"] == "max less than min"
+    assert issues.rows[0]["value"] == "5"
+
+
+@pytest.mark.parametrize(
+    "min_value,max_value",
+    [
+        ("5", "10"),  # max greater than min
+        ("10", "10"),  # max equal to min
+        ("", "5"),  # min blank
+        ("10", ""),  # max blank
+        ("", ""),  # both blank
+        ("ten", "5"),  # min invalid, logged as invalid integer only
+        ("10", "five"),  # max invalid, logged as invalid integer only
+    ],
+)
+def test_harmonise_brownfield_max_less_than_min_not_flagged(min_value, max_value):
+    issues = IssueLog()
+    h = HarmonisePhase(
+        field_datatype_map={
+            "NetDwellingsRangeFrom": "integer",
+            "NetDwellingsRangeTo": "integer",
+        },
+        issues=issues,
+        dataset="brownfield-land",
+    )
+    reader = FakeDictReader(
+        [{"NetDwellingsRangeFrom": min_value, "NetDwellingsRangeTo": max_value}]
+    )
+
+    list(h.process(reader))
+
+    assert "max less than min" not in [issue["issue-type"] for issue in issues.rows]
+
+
+def test_harmonise_max_less_than_min_only_applies_to_brownfield_land():
+    issues = IssueLog()
+    h = HarmonisePhase(
+        field_datatype_map={
+            "minimum-net-dwellings": "integer",
+            "maximum-net-dwellings": "integer",
+        },
+        issues=issues,
+        dataset="conservation-area",
+    )
+    reader = FakeDictReader(
+        [{"minimum-net-dwellings": "10", "maximum-net-dwellings": "5"}]
+    )
+
+    list(h.process(reader))
+
+    assert issues.rows == []
