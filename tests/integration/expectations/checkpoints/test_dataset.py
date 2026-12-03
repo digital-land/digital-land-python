@@ -1,3 +1,4 @@
+import json
 import pytest
 import spatialite
 import pandas as pd
@@ -158,6 +159,14 @@ class TestDatasetCheckpoint:
             }
 
         assert len(checkpoint.log.entries) == 2
+
+        # the caches hold every organisation's resources, so they must not be saved
+        # in each row's logged parameters
+        for entry in checkpoint.log.entries:
+            assert set(json.loads(entry["parameters"])) == {
+                "organisation_entity",
+                "expected",
+            }
 
     def test_run_with_prefetch_does_not_inject_cache_into_incompatible_operations(
         self, sqlite3_with_entity_tables_path, mocker, test_organisations

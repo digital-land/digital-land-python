@@ -149,12 +149,14 @@ class DatasetCheckpoint(BaseCheckpoint):
                 expectation = self.parse_rule(rule)
                 self.expectations.append(expectation)
 
-    def run_expectation(self, expectation) -> tuple:
+    def run_expectation(self, expectation, extra_params=None) -> tuple:
         """
         runs a given expectation returning the result, description and message
         a log can be provided to record this information
+        extra_params are passed to the operation but not stored in the expectation,
+        so they don't end up in the logged parameters
         """
-        params = expectation["parameters"]
+        params = {**expectation["parameters"], **(extra_params or {})}
         with spatialite.connect(self.dataset_path) as conn:
             passed, msg, details = expectation["operation"](conn=conn, **params)
 
@@ -181,18 +183,20 @@ class DatasetCheckpoint(BaseCheckpoint):
             logger.warning("[expectations] Prefetched resources cache")
 
         for i, expectation in enumerate(self.expectations):
+            # the caches hold every organisation's resources for the dataset, so they're
+            # passed to the operation separately rather than added to the expectation's
+            # parameters, which are logged for every row
+            extra_params = {}
             if resources_cache is not None:
                 operation = expectation["operation"]
                 operation_parameters = inspect.signature(operation).parameters
                 # only pass the caches to operations that explicitly accept them
                 if "resources_cache" in operation_parameters:
-                    expectation["parameters"]["resources_cache"] = resources_cache
+                    extra_params["resources_cache"] = resources_cache
                 if "all_resources_cache" in operation_parameters:
-                    expectation["parameters"][
-                        "all_resources_cache"
-                    ] = all_resources_cache
+                    extra_params["all_resources_cache"] = all_resources_cache
 
-            passed, message, details = self.run_expectation(expectation)
+            passed, message, details = self.run_expectation(expectation, extra_params)
 
             # generating logging statements for each expectation per orgaisation
             org = expectation.get("organisation", {})
