@@ -1064,3 +1064,95 @@ def test_pipeline_transform_raises_one_missing_reference_for_a_blank_reference(
         issue["issue-type"] == "missing value" and issue["field"] == "reference"
         for issue in issue_log.rows
     )
+
+
+def run_transform_for_conversion_status(
+    specification_dir, organisation_path, tmp_path, resource_text, column_config=None
+):
+    """Run Pipeline.transform on a resource and return its converted-resource status."""
+    pipeline_dir = tmp_path / "pipeline"
+    pipeline_dir.mkdir()
+    dataset_name = "central-activities-zone"
+
+    pd.DataFrame(column_config or get_test_column_config(dataset_name)).to_csv(
+        f"{pipeline_dir}/column.csv", index=False
+    )
+    pd.DataFrame(get_test_lookup_config()).to_csv(
+        f"{pipeline_dir}/lookup.csv", index=False
+    )
+
+    resource_path = tmp_path / "resource.csv"
+    resource_path.write_text(resource_text)
+    output_path = tmp_path / "output" / "transformed.csv"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    pipeline = Pipeline(
+        str(pipeline_dir), dataset_name, specification=Specification(specification_dir)
+    )
+    pipeline.transform(
+        input_path=str(resource_path),
+        output_path=output_path,
+        organisation=Organisation(organisation_path=organisation_path),
+        resource="resource",
+        valid_category_values={},
+        organisations=["local-authority:LBH"],
+    )
+
+    return pipeline.converted_resource_log.rows[-1]["status"]
+
+
+def test_pipeline_transform_records_header_only_resource_as_empty(
+    specification_dir, organisation_path, tmp_path
+):
+    status = run_transform_for_conversion_status(
+        specification_dir, organisation_path, tmp_path, "WKT,ID,TITLE\r\n"
+    )
+
+    assert status == "empty"
+
+
+def test_pipeline_transform_records_one_line_message_as_not_data(
+    specification_dir, organisation_path, tmp_path
+):
+    status = run_transform_for_conversion_status(
+        specification_dir,
+        organisation_path,
+        tmp_path,
+        "Invalid token: access denied\r\n",
+    )
+
+    assert status == "not-data"
+
+
+def test_pipeline_transform_records_header_mapped_only_to_ignore_as_not_data(
+    specification_dir, organisation_path, tmp_path
+):
+    status = run_transform_for_conversion_status(
+        specification_dir,
+        organisation_path,
+        tmp_path,
+        "UNUSED\r\n",
+        column_config={
+            "dataset": ["central-activities-zone"],
+            "resource": [""],
+            "endpoint": [""],
+            "column": ["UNUSED"],
+            "field": ["IGNORE"],
+        },
+    )
+
+    assert status == "not-data"
+
+
+def test_pipeline_transform_records_resource_with_data_as_success(
+    specification_dir, organisation_path, tmp_path
+):
+    status = run_transform_for_conversion_status(
+        specification_dir,
+        organisation_path,
+        tmp_path,
+        "WKT,ID,TITLE\r\n"
+        '"POLYGON ((-0.1 51.5, -0.1 51.51, -0.09 51.51, -0.09 51.5, -0.1 51.5))",0,Zone\r\n',
+    )
+
+    assert status == "success"
