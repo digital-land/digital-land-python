@@ -157,6 +157,13 @@ def test_fetch_all_resources_for_dataset_includes_ended_resources(mocker):
     assert "resource_end_date" not in mock_read_csv.call_args.args[0]
 
 
+RHE_INSERT = """INSERT INTO reporting_historic_endpoints
+    (organisation, pipeline, endpoint, resource, resource_end_date) VALUES (?, ?, ?, ?, ?)"""
+RHE_INSERT_WITH_ENDPOINT_END_DATE = """INSERT INTO reporting_historic_endpoints
+    (organisation, pipeline, endpoint, resource, resource_end_date, endpoint_end_date)
+    VALUES (?, ?, ?, ?, ?, ?)"""
+
+
 @pytest.fixture
 def fake_datasette(mocker):
     """Answer datasette CSV queries from an in-memory reporting database, cut off at
@@ -165,7 +172,8 @@ def fake_datasette(mocker):
     conn.execute("CREATE TABLE organisation (organisation TEXT, entity INTEGER)")
     conn.execute(
         """CREATE TABLE reporting_historic_endpoints (
-            organisation TEXT, pipeline TEXT, endpoint TEXT, resource TEXT, resource_end_date TEXT
+            organisation TEXT, pipeline TEXT, endpoint TEXT, resource TEXT, resource_end_date TEXT,
+            endpoint_end_date TEXT DEFAULT ''
         )"""
     )
 
@@ -185,7 +193,7 @@ def test_fetch_active_resources_for_dataset_ignores_rows_without_a_resource(
     )
     # log rows for days the endpoint returned no resource, then its active resource
     fake_datasette.executemany(
-        "INSERT INTO reporting_historic_endpoints VALUES (?, ?, ?, ?, ?)",
+        RHE_INSERT,
         [("local-authority:LBH", "test-dataset", "endpoint_a", "", None)] * 3
         + [("local-authority:LBH", "test-dataset", "endpoint_a", "resource_a", "")],
     )
@@ -195,6 +203,66 @@ def test_fetch_active_resources_for_dataset_ignores_rows_without_a_resource(
     assert result == {192: ["resource_a"]}
 
 
+def test_fetch_active_resources_for_dataset_keeps_every_active_resource_on_an_endpoint(
+    fake_datasette,
+):
+    """
+    An endpoint can have more than one resource without an end date (e.g. the day a
+    new resource is collected); all of them are active, not an arbitrary one.
+    """
+    fake_datasette.execute(
+        "INSERT INTO organisation VALUES ('local-authority:WBK', 263)"
+    )
+    fake_datasette.executemany(
+        RHE_INSERT,
+        [
+            ("local-authority:WBK", "test-dataset", "endpoint_a", "resource_old", ""),
+            ("local-authority:WBK", "test-dataset", "endpoint_a", "resource_new", ""),
+        ],
+    )
+
+    result = fetch_active_resources_for_dataset("test-dataset")
+
+    assert result == {263: ["resource_new", "resource_old"]}
+
+
+def test_fetch_active_resources_for_dataset_ignores_end_dated_endpoints(
+    fake_datasette,
+):
+    """
+    A resource on an end-dated endpoint isn't active, even if the resource itself was
+    never given an end date.
+    """
+    fake_datasette.execute(
+        "INSERT INTO organisation VALUES ('local-authority:ROT', 271)"
+    )
+    fake_datasette.executemany(
+        RHE_INSERT_WITH_ENDPOINT_END_DATE,
+        [
+            (
+                "local-authority:ROT",
+                "test-dataset",
+                "endpoint_ended",
+                "resource_stale",
+                "",
+                "2019-11-03",
+            ),
+            (
+                "local-authority:ROT",
+                "test-dataset",
+                "endpoint_live",
+                "resource_live",
+                "",
+                "",
+            ),
+        ],
+    )
+
+    result = fetch_active_resources_for_dataset("test-dataset")
+
+    assert result == {271: ["resource_live"]}
+
+
 def test_fetch_all_resources_for_dataset_reads_past_the_datasette_row_limit(
     fake_datasette,
 ):
@@ -202,7 +270,7 @@ def test_fetch_all_resources_for_dataset_reads_past_the_datasette_row_limit(
         "INSERT INTO organisation VALUES ('local-authority:LBH', 192)"
     )
     fake_datasette.executemany(
-        "INSERT INTO reporting_historic_endpoints VALUES (?, ?, ?, ?, ?)",
+        RHE_INSERT,
         [
             (
                 "local-authority:LBH",
