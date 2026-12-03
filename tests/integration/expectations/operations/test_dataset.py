@@ -339,6 +339,65 @@ def test_count_deleted_entities_none_deleted(dataset_path, mocker):
     assert details["entities"] == []
 
 
+def test_count_deleted_entities_skips_organisation_with_no_active_resource(
+    dataset_path, mocker
+):
+    """
+    An organisation with historic resources but no active one (e.g. a failing or
+    retired endpoint) is skipped rather than having every entity flagged as deleted.
+    """
+    test_entity_data = pd.DataFrame.from_dict(
+        {
+            "entity": ["1001", "1002"],
+            "name": ["test1", "test2"],
+            "organisation_entity": [109, 109],
+            "reference": ["ref1", "ref2"],
+        }
+    )
+
+    test_fact_resource_data = pd.DataFrame.from_dict(
+        {
+            "fact": ["fact-a", "fact-b"],
+            "entity": ["1001", "1002"],
+            "resource": ["res-ended", "res-ended"],
+            "entry_number": ["1", "2"],
+        }
+    )
+
+    test_fact_data = pd.DataFrame.from_dict(
+        {
+            "fact": ["fact-a", "fact-b"],
+            "entity": ["1001", "1002"],
+            "field": ["name", "name"],
+            "value": ["test1", "test2"],
+        }
+    )
+
+    mock_read_csv = mocker.patch("pandas.read_csv")
+
+    with spatialite.connect(dataset_path) as conn:
+        test_entity_data.to_sql("entity", conn, if_exists="replace", index=False)
+        test_fact_resource_data.to_sql(
+            "fact_resource", conn, if_exists="replace", index=False
+        )
+        test_fact_data.to_sql("fact", conn, if_exists="replace", index=False)
+
+        passed, message, details = count_deleted_entities(
+            conn,
+            expected=0,
+            organisation_entity=109,
+            resources_cache={},
+            all_resources_cache={109: ["res-ended"]},
+        )
+
+    mock_read_csv.assert_not_called()
+    assert passed, f"expected to be skipped but flagged {details['entities']}"
+    assert "no active resources" in message
+    assert details["actual"] == 0
+    assert details["entities"] == []
+    assert details["failures"] == []
+
+
 def test_count_deleted_entities_org_isolation(dataset_path, mocker):
     """
     Facts for a second organisation's entity in the same resource must not

@@ -260,6 +260,22 @@ def count_deleted_entities(
             db_name, organisation_entity, active_only=True
         )
 
+    # with no active resource every entity the organisation has ever supplied would
+    # be reported as deleted, when the cause is a failing or retired endpoint (already
+    # reported elsewhere, e.g. log tasks), so skip the check rather than flag them all
+    if not resource_list:
+        details = {
+            "failures": [],
+            "actual": 0,
+            "expected": expected,
+            "entities": [],
+        }
+        return (
+            True,
+            "no active resources for organisation, deleted entities not assessed",
+            details,
+        )
+
     if all_resources_cache is not None:
         all_resource_list = all_resources_cache.get(organisation_entity, [])
     else:
