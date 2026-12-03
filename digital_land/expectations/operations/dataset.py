@@ -141,14 +141,19 @@ DATASETTE_PAGE_SIZE = 1000
 
 def _fetch_resources_for_dataset(dataset_name, active_only):
     if active_only:
-        # one active resource per endpoint, ignoring log rows for days the endpoint returned no resource
+        # every active resource on a live endpoint, ignoring log rows for days the endpoint
+        # returned no resource. grouped by resource rather than endpoint, as an endpoint can
+        # have more than one resource without an end date and grouping by endpoint would
+        # keep an arbitrary one. resources on end-dated endpoints aren't active, even if the
+        # resource itself was never given an end date
         sql = f"""select o.entity as organisation_entity, rhe.resource
                   from reporting_historic_endpoints rhe
                   join organisation o on rhe.organisation=o.organisation
                   where pipeline == '{dataset_name}' and rhe.resource != ""
                   and (resource_end_date == "" or resource_end_date is null)
-                  group by o.entity, rhe.endpoint
-                  order by o.entity, rhe.endpoint"""
+                  and (endpoint_end_date == "" or endpoint_end_date is null)
+                  group by o.entity, rhe.resource
+                  order by o.entity, rhe.resource"""
     else:
         # every resource each organisation has ever supplied, including ended ones
         sql = f"""select o.entity as organisation_entity, rhe.resource
@@ -208,11 +213,18 @@ def fetch_all_resources_for_dataset(dataset_name):
 
 
 def _fetch_organisation_resources(db_name, organisation_entity, active_only):
-    end_date_filter = 'and resource_end_date == ""' if active_only else ""
+    # active resources match _fetch_resources_for_dataset: a resource, not ended, on a live endpoint
+    end_date_filter = (
+        """and rhe.resource != ""
+           and (resource_end_date == "" or resource_end_date is null)
+           and (endpoint_end_date == "" or endpoint_end_date is null)"""
+        if active_only
+        else ""
+    )
     params = urllib.parse.urlencode(
         {
             "sql": f"""select * from reporting_historic_endpoints rhe join organisation o on rhe.organisation=o.organisation
-                        where pipeline == '{db_name}' and o.entity='{organisation_entity}' {end_date_filter} group by {'endpoint' if active_only else 'resource'}""",
+                        where pipeline == '{db_name}' and o.entity='{organisation_entity}' {end_date_filter} group by resource""",
             "_size": "max",
         }
     )
@@ -258,6 +270,22 @@ def count_deleted_entities(
     else:
         resource_list = _fetch_organisation_resources(
             db_name, organisation_entity, active_only=True
+        )
+
+    # with no active resource every entity the organisation has ever supplied would
+    # be reported as deleted, when the cause is a failing or retired endpoint (already
+    # reported elsewhere, e.g. log tasks), so skip the check rather than flag them all
+    if not resource_list:
+        details = {
+            "failures": [],
+            "actual": 0,
+            "expected": expected,
+            "entities": [],
+        }
+        return (
+            True,
+            "no active resources for organisation, deleted entities not assessed",
+            details,
         )
 
     if all_resources_cache is not None:

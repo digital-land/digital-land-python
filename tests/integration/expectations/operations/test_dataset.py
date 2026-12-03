@@ -157,6 +157,13 @@ def test_fetch_all_resources_for_dataset_includes_ended_resources(mocker):
     assert "resource_end_date" not in mock_read_csv.call_args.args[0]
 
 
+RHE_INSERT = """INSERT INTO reporting_historic_endpoints
+    (organisation, pipeline, endpoint, resource, resource_end_date) VALUES (?, ?, ?, ?, ?)"""
+RHE_INSERT_WITH_ENDPOINT_END_DATE = """INSERT INTO reporting_historic_endpoints
+    (organisation, pipeline, endpoint, resource, resource_end_date, endpoint_end_date)
+    VALUES (?, ?, ?, ?, ?, ?)"""
+
+
 @pytest.fixture
 def fake_datasette(mocker):
     """Answer datasette CSV queries from an in-memory reporting database, cut off at
@@ -165,7 +172,8 @@ def fake_datasette(mocker):
     conn.execute("CREATE TABLE organisation (organisation TEXT, entity INTEGER)")
     conn.execute(
         """CREATE TABLE reporting_historic_endpoints (
-            organisation TEXT, pipeline TEXT, endpoint TEXT, resource TEXT, resource_end_date TEXT
+            organisation TEXT, pipeline TEXT, endpoint TEXT, resource TEXT, resource_end_date TEXT,
+            endpoint_end_date TEXT DEFAULT ''
         )"""
     )
 
@@ -185,7 +193,7 @@ def test_fetch_active_resources_for_dataset_ignores_rows_without_a_resource(
     )
     # log rows for days the endpoint returned no resource, then its active resource
     fake_datasette.executemany(
-        "INSERT INTO reporting_historic_endpoints VALUES (?, ?, ?, ?, ?)",
+        RHE_INSERT,
         [("local-authority:LBH", "test-dataset", "endpoint_a", "", None)] * 3
         + [("local-authority:LBH", "test-dataset", "endpoint_a", "resource_a", "")],
     )
@@ -195,6 +203,66 @@ def test_fetch_active_resources_for_dataset_ignores_rows_without_a_resource(
     assert result == {192: ["resource_a"]}
 
 
+def test_fetch_active_resources_for_dataset_keeps_every_active_resource_on_an_endpoint(
+    fake_datasette,
+):
+    """
+    An endpoint can have more than one resource without an end date (e.g. the day a
+    new resource is collected); all of them are active, not an arbitrary one.
+    """
+    fake_datasette.execute(
+        "INSERT INTO organisation VALUES ('local-authority:WBK', 263)"
+    )
+    fake_datasette.executemany(
+        RHE_INSERT,
+        [
+            ("local-authority:WBK", "test-dataset", "endpoint_a", "resource_old", ""),
+            ("local-authority:WBK", "test-dataset", "endpoint_a", "resource_new", ""),
+        ],
+    )
+
+    result = fetch_active_resources_for_dataset("test-dataset")
+
+    assert result == {263: ["resource_new", "resource_old"]}
+
+
+def test_fetch_active_resources_for_dataset_ignores_end_dated_endpoints(
+    fake_datasette,
+):
+    """
+    A resource on an end-dated endpoint isn't active, even if the resource itself was
+    never given an end date.
+    """
+    fake_datasette.execute(
+        "INSERT INTO organisation VALUES ('local-authority:ROT', 271)"
+    )
+    fake_datasette.executemany(
+        RHE_INSERT_WITH_ENDPOINT_END_DATE,
+        [
+            (
+                "local-authority:ROT",
+                "test-dataset",
+                "endpoint_ended",
+                "resource_stale",
+                "",
+                "2019-11-03",
+            ),
+            (
+                "local-authority:ROT",
+                "test-dataset",
+                "endpoint_live",
+                "resource_live",
+                "",
+                "",
+            ),
+        ],
+    )
+
+    result = fetch_active_resources_for_dataset("test-dataset")
+
+    assert result == {271: ["resource_live"]}
+
+
 def test_fetch_all_resources_for_dataset_reads_past_the_datasette_row_limit(
     fake_datasette,
 ):
@@ -202,7 +270,7 @@ def test_fetch_all_resources_for_dataset_reads_past_the_datasette_row_limit(
         "INSERT INTO organisation VALUES ('local-authority:LBH', 192)"
     )
     fake_datasette.executemany(
-        "INSERT INTO reporting_historic_endpoints VALUES (?, ?, ?, ?, ?)",
+        RHE_INSERT,
         [
             (
                 "local-authority:LBH",
@@ -337,6 +405,65 @@ def test_count_deleted_entities_none_deleted(dataset_path, mocker):
     assert passed, f"expected 0 deleted but got {details['actual']}"
     assert details["actual"] == 0
     assert details["entities"] == []
+
+
+def test_count_deleted_entities_skips_organisation_with_no_active_resource(
+    dataset_path, mocker
+):
+    """
+    An organisation with historic resources but no active one (e.g. a failing or
+    retired endpoint) is skipped rather than having every entity flagged as deleted.
+    """
+    test_entity_data = pd.DataFrame.from_dict(
+        {
+            "entity": ["1001", "1002"],
+            "name": ["test1", "test2"],
+            "organisation_entity": [109, 109],
+            "reference": ["ref1", "ref2"],
+        }
+    )
+
+    test_fact_resource_data = pd.DataFrame.from_dict(
+        {
+            "fact": ["fact-a", "fact-b"],
+            "entity": ["1001", "1002"],
+            "resource": ["res-ended", "res-ended"],
+            "entry_number": ["1", "2"],
+        }
+    )
+
+    test_fact_data = pd.DataFrame.from_dict(
+        {
+            "fact": ["fact-a", "fact-b"],
+            "entity": ["1001", "1002"],
+            "field": ["name", "name"],
+            "value": ["test1", "test2"],
+        }
+    )
+
+    mock_read_csv = mocker.patch("pandas.read_csv")
+
+    with spatialite.connect(dataset_path) as conn:
+        test_entity_data.to_sql("entity", conn, if_exists="replace", index=False)
+        test_fact_resource_data.to_sql(
+            "fact_resource", conn, if_exists="replace", index=False
+        )
+        test_fact_data.to_sql("fact", conn, if_exists="replace", index=False)
+
+        passed, message, details = count_deleted_entities(
+            conn,
+            expected=0,
+            organisation_entity=109,
+            resources_cache={},
+            all_resources_cache={109: ["res-ended"]},
+        )
+
+    mock_read_csv.assert_not_called()
+    assert passed, f"expected to be skipped but flagged {details['entities']}"
+    assert "no active resources" in message
+    assert details["actual"] == 0
+    assert details["entities"] == []
+    assert details["failures"] == []
 
 
 def test_count_deleted_entities_org_isolation(dataset_path, mocker):
