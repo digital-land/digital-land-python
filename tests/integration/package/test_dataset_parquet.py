@@ -901,6 +901,40 @@ def test_load_entities_single_file(
         ), f"Expected field {field} not found in entity table"
 
 
+def test_load_entities_omits_missing_json_properties(tmp_path, org_path, resource_path):
+    transformed = tmp_path / "transformed"
+    transformed.mkdir()
+    facts = pd.DataFrame(
+        [
+            (11, "document-url", "https://example.org/doc"),
+            (12, "notes-checking", "Reviewed"),
+            (13, "entry-date", "2023-01-01"),
+        ],
+        columns=["entity", "field", "value"],
+    )
+    facts.assign(
+        priority=1,
+        entry_date="2023-01-01",
+        entry_number=1,
+        resource="abc",
+        fact=["a", "b", "c"],
+    ).to_parquet(transformed / "facts.parquet", index=False)
+
+    output = tmp_path / "conservation-area"
+    package = DatasetParquetPackage(
+        dataset="conservation-area", path=output, specification_dir=None
+    )
+    package.load_entities(transformed, resource_path, org_path)
+
+    entities = pd.read_parquet(
+        output / "entity/dataset=conservation-area/entity.parquet"
+    )
+    properties = entities.set_index("entity")["json"]
+    assert json.loads(properties[11]) == {"document-url": "https://example.org/doc"}
+    assert json.loads(properties[12]) == {"notes-checking": "Reviewed"}
+    assert properties[13] is None
+
+
 # not  great test as have to feed so much in, would be  better to test each table  loading at a time
 @pytest.mark.parametrize(
     "fact_data,fact_resource_data,entity_data",
