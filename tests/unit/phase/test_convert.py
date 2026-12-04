@@ -4,7 +4,16 @@ import csv
 import pytest
 
 from digital_land.log import DatasetResourceLog, ConvertedResourceLog
-from digital_land.phase.convert import ConvertPhase
+from digital_land.phase.convert import ConvertPhase, detect_file_encoding
+
+
+@pytest.mark.parametrize("encoding", ["utf-8-sig", "utf-16", "utf-32"])
+def test_detect_file_encoding_reads_csv_with_bom(tmp_path, encoding):
+    path = tmp_path / "places.csv"
+    path.write_text("name\nCafé\n", encoding=encoding)
+
+    with path.open(encoding=detect_file_encoding(path), newline="") as source:
+        assert list(csv.DictReader(source)) == [{"name": "Café"}]
 
 
 class TestConvertPhase:
