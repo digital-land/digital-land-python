@@ -58,7 +58,11 @@ def _best_encoding(best):
     # charset-normalizer reports the base codec even when a BOM is present
     # (best.bom=True); Python needs the "-sig" variant to strip it, or the
     # BOM decodes as a leading U+FEFF character in the content.
-    return best.encoding + "-sig" if best.bom else best.encoding
+    # Only UTF-8 needs this suffix. UTF-16 and UTF-32 already consume their
+    # BOM, and adding "-sig" to either codec name raises LookupError.
+    if best.bom and best.encoding == "utf_8":
+        return "utf-8-sig"
+    return best.encoding
 
 
 def detect_file_encoding(path):
