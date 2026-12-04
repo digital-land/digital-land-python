@@ -10,4 +10,7 @@ def get_gdal_version():
         stderr=subprocess.DEVNULL,
     ).communicate()
 
-    return Version(re.compile(r"GDAL\s([0-9.]+),").match(out.decode("ascii")).group(1))
+    match = re.match(rb"GDAL\s+([^,\s]+)", out)
+    if not match:
+        raise ValueError("Could not parse the version from ogr2ogr --version")
+    return Version(match.group(1).decode("ascii"))
