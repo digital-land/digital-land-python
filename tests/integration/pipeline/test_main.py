@@ -1067,7 +1067,12 @@ def test_pipeline_transform_raises_one_missing_reference_for_a_blank_reference(
 
 
 def run_transform_for_conversion_status(
-    specification_dir, organisation_path, tmp_path, resource_text, column_config=None
+    specification_dir,
+    organisation_path,
+    tmp_path,
+    resource_text,
+    column_config=None,
+    resource_name="resource.csv",
 ):
     """Run Pipeline.transform on a resource and return its converted-resource status."""
     pipeline_dir = tmp_path / "pipeline"
@@ -1081,7 +1086,7 @@ def run_transform_for_conversion_status(
         f"{pipeline_dir}/lookup.csv", index=False
     )
 
-    resource_path = tmp_path / "resource.csv"
+    resource_path = tmp_path / resource_name
     resource_path.write_text(resource_text)
     output_path = tmp_path / "output" / "transformed.csv"
     output_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1106,6 +1111,29 @@ def test_pipeline_transform_records_header_only_resource_as_empty(
 ):
     status = run_transform_for_conversion_status(
         specification_dir, organisation_path, tmp_path, "WKT,ID,TITLE\r\n"
+    )
+
+    assert status == "empty"
+
+
+def test_pipeline_transform_records_empty_feature_collection_as_empty(
+    specification_dir, organisation_path, tmp_path
+):
+    """An empty FeatureCollection is a valid answer even where WKT is not mapped."""
+    status = run_transform_for_conversion_status(
+        specification_dir,
+        organisation_path,
+        tmp_path,
+        '{"type": "FeatureCollection", "features": []}',
+        column_config={
+            "dataset": ["central-activities-zone"],
+            "resource": [""],
+            "endpoint": [""],
+            "column": ["TITLE"],
+            "field": ["name"],
+        },
+        # collected resources have no extension, so ogr2ogr reads the content
+        resource_name="resource",
     )
 
     assert status == "empty"

@@ -576,10 +576,10 @@ class Pipeline:
         file for the dataset, or not data at all.
 
         No entities from at most one line means the resource held a header, a
-        one-line message, or nothing. It is a valid empty file if map_phase maps at
-        least one of its columns to a dataset field (an empty FeatureCollection
-        converts to a WKT header), and not data otherwise, for example an error
-        message sent with a 200.
+        one-line message, or nothing. It is a valid empty file if it is an empty
+        FeatureCollection, which converts to a lone WKT column, or if map_phase maps
+        at least one of its columns to a dataset field. Anything else is not data,
+        for example an error message sent with a 200.
         """
         rows = self.converted_resource_log.rows
         if not rows or rows[-1]["status"] != ConvertedResourceLog.Success:
@@ -590,8 +590,9 @@ class Pipeline:
         ):
             return
 
-        mapped = map_phase.headers(header or [])
-        if any(field != "IGNORE" for field in mapped.values()):
+        header = header or []
+        mapped = map_phase.headers(header)
+        if header == ["WKT"] or any(field != "IGNORE" for field in mapped.values()):
             self.converted_resource_log.set_status(ConvertedResourceLog.Empty)
         else:
             self.converted_resource_log.set_status(ConvertedResourceLog.NotData)
