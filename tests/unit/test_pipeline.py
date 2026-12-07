@@ -7,6 +7,8 @@ from digital_land.pipeline import Lookups
 from digital_land.specification import Specification
 from pathlib import Path
 from unittest.mock import mock_open, patch
+from digital_land.log import IssueLog
+from digital_land.phase.default import DefaultPhase
 
 
 class OpenMocker:
@@ -75,19 +77,24 @@ class TestPipeLine:
 
     def test_default_fields(self):
         p = Pipeline("tests/data/pipeline", "pipeline-one")
-        assert p.default_fields() == {"field-integer": "field-two"}
+        assert p.default_fields() == {"field-integer": ["field-two"]}
 
     def test_endpoint_specific_default_fields(self):
         p = Pipeline("tests/data/pipeline", "pipeline-four")
         assert p.default_fields("test_resource", ["test_endpoint"]) == {
-            "description": "desc"
+            "description": ["desc"]
         }
 
     def test_resource_specific_default_fields(self):
         p = Pipeline("tests/data/pipeline", "pipeline-one")
         assert p.default_fields("resource-one") == {
-            "field-integer": "field-other-integer",
+            "field-integer": ["field-other-integer"],
         }
+
+    def test_resource_default_fields_do_not_leak_into_global(self):
+        p = Pipeline("tests/data/pipeline", "pipeline-one")
+        p.default_fields("resource-one")
+        assert p.default_fields() == {"field-integer": ["field-two"]}
 
     def test_concatenations(self):
         p = Pipeline("tests/data/pipeline", "pipeline-one")
@@ -646,6 +653,48 @@ class TestPipeLine:
         p.init_logs("test-dataset", "test-resource")  # should not raise
 
         assert p.dataset_resource_log.config_hash == ""
+
+    def test_blank_first_default_uses_second(self):
+        issues = IssueLog()
+        phase = DefaultPhase(
+            issues=issues,
+            default_fields={
+                "minimum-net-dwellings": ["NetDwellingsRangeFrom", "MinNetDwellings"]
+            },
+        )
+        block = {
+            "row": {
+                "minimum-net-dwellings": "",
+                "NetDwellingsRangeFrom": "",
+                "MinNetDwellings": "5",
+            },
+            "resource": "res",
+            "line-number": 2,
+            "entry-number": 1,
+        }
+        output = list(phase.process([block]))
+        assert output[0]["row"]["minimum-net-dwellings"] == "5"
+
+    def test_first_non_blank_default_is_used(self):
+        issues = IssueLog()
+        phase = DefaultPhase(
+            issues=issues,
+            default_fields={
+                "minimum-net-dwellings": ["NetDwellingsRangeFrom", "MinNetDwellings"]
+            },
+        )
+        block = {
+            "row": {
+                "minimum-net-dwellings": "",
+                "NetDwellingsRangeFrom": "3",
+                "MinNetDwellings": "5",
+            },
+            "resource": "res",
+            "line-number": 2,
+            "entry-number": 1,
+        }
+        output = list(phase.process([block]))
+        assert output[0]["row"]["minimum-net-dwellings"] == "3"
 
 
 if __name__ == "__main__":

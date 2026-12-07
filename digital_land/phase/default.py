@@ -23,13 +23,17 @@ class DefaultPhase(Phase):
                 self.issues.entry_number = block["entry-number"]
 
             # default field from another field
-            for field in self.default_fields:
-                if not row.get(field, ""):
-                    default_field = self.default_fields.get(field, "")
+            for field, default_fields in self.default_fields.items():
+                if row.get(field, ""):
+                    continue
+                if isinstance(default_fields, str):
+                    default_fields = [default_fields]
+                for default_field in default_fields:
                     value = row.get(default_field, "")
                     if value:
                         self.issues.log_issue(field, "default-field", default_field)
                         row[field] = value
+                        break
 
             # default field value
             for field in self.default_values:

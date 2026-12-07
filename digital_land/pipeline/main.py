@@ -220,7 +220,7 @@ class Pipeline:
             else:
                 record = self.default_field.setdefault("", {})
 
-            record[row["field"]] = row["default-field"]
+            record.setdefault(row["field"], []).append(row["default-field"])
 
     def load_default_values(self):
         for row in self.reader("default-value.csv"):
@@ -425,7 +425,7 @@ class Pipeline:
     def default_fields(self, resource=None, endpoints=[]):
         config = self.default_field
 
-        d = config.get("", {})
+        d = dict(config.get("", {}))
 
         for key, value in config.get(resource, {}).items():
             d[key] = value
