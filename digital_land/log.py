@@ -250,6 +250,10 @@ class DatasetResourceLog(Log):
 class ConvertedResourceLog(Log):
     Success = "success"
     Failed = "failed"
+    # converted, but gave no data rows: a valid file for the dataset with no rows
+    # in it, or something that isn't data, such as an error message sent with a 200
+    Empty = "empty"
+    NotData = "not-data"
 
     fieldnames = ["dataset", "resource", "elapsed", "status", "exception"]
 
@@ -263,3 +267,12 @@ class ConvertedResourceLog(Log):
                 "exception": exception,
             }
         )
+
+    def set_status(self, status):
+        """Change the status recorded for the resource.
+
+        The row is added when the resource is converted, before its rows are read,
+        so a status that depends on what the rows held is set afterwards.
+        """
+        if self.rows:
+            self.rows[-1]["status"] = status

@@ -571,6 +571,32 @@ class Pipeline:
         logging.debug(f"running {self.name} through {phases}")
         self.run_phases(*phases)
 
+    def record_rowless_conversion(self, header, map_phase):
+        """Record whether a resource that converted but gave no data is a valid empty
+        file for the dataset, or not data at all.
+
+        No entities from at most one line means the resource held a header, a
+        one-line message, or nothing. It is a valid empty file if it is an empty
+        FeatureCollection, which converts to a lone WKT column, or if map_phase maps
+        at least one of its columns to a dataset field. Anything else is not data,
+        for example an error message sent with a 200.
+        """
+        rows = self.converted_resource_log.rows
+        if not rows or rows[-1]["status"] != ConvertedResourceLog.Success:
+            return
+        if (
+            self.dataset_resource_log.entity_count != 0
+            or self.dataset_resource_log.line_count > 1
+        ):
+            return
+
+        header = header or []
+        mapped = map_phase.headers(header)
+        if header == ["WKT"] or any(field != "IGNORE" for field in mapped.values()):
+            self.converted_resource_log.set_status(ConvertedResourceLog.Empty)
+        else:
+            self.converted_resource_log.set_status(ConvertedResourceLog.NotData)
+
     def transform(
         self,
         input_path: str,
@@ -655,6 +681,13 @@ class Pipeline:
         if entry_date and "entry-date" not in default_values:
             default_values["entry-date"] = entry_date
 
+        parse_phase = ParsePhase()
+        map_phase = MapPhase(
+            fieldnames=intermediate_fieldnames,
+            columns=columns,
+            log=self.column_field_log,
+        )
+
         phases = [
             ConvertPhase(
                 path=input_path,
@@ -663,14 +696,10 @@ class Pipeline:
                 output_path=converted_path,
             ),
             NormalisePhase(skip_patterns=skip_patterns),
-            ParsePhase(),
+            parse_phase,
             ConcatFieldPhase(concats=concats, log=self.column_field_log),
             FilterPhase(filters=self.filters(resource)),
-            MapPhase(
-                fieldnames=intermediate_fieldnames,
-                columns=columns,
-                log=self.column_field_log,
-            ),
+            map_phase,
             FilterPhase(filters=self.filters(resource, endpoints=endpoints)),
             PatchPhase(
                 issues=self.issue_log,
@@ -764,6 +793,7 @@ class Pipeline:
 
         self.run(*phases)
         self.dataset_resource_log.entity_count = count_distinct_entities(output_path)
+        self.record_rowless_conversion(parse_phase.fieldnames, map_phase)
 
         # In the FactCombinePhase, when combine_fields has some values, we check for duplicates and combine values.
         # If we have done this then we will not call duplicate_reference_check as we have already carried out a
