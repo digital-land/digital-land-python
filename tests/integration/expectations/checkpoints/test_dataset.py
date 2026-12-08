@@ -3,7 +3,10 @@ import pytest
 import spatialite
 import pandas as pd
 from digital_land.expectations.checkpoints.dataset import DatasetCheckpoint
-from digital_land.expectations.operations.dataset import count_deleted_entities
+from digital_land.expectations.operations.dataset import (
+    check_stale_data,
+    count_deleted_entities,
+)
 
 from digital_land.organisation import Organisation
 
@@ -214,3 +217,76 @@ class TestDatasetCheckpoint:
         ]
         checkpoint.load(rules)
         checkpoint.run(prefetch_resources=True)
+
+    def test_run_with_prefetch_only_fetches_caches_the_operations_accept(
+        self, sqlite3_with_entity_tables_path, mocker, test_organisations
+    ):
+        mock_fetch = mocker.patch(
+            "digital_land.expectations.checkpoints.dataset.fetch_active_resources_for_dataset",
+        )
+        mock_fetch_all = mocker.patch(
+            "digital_land.expectations.checkpoints.dataset.fetch_all_resources_for_dataset",
+        )
+        latest = {
+            101: {
+                "endpoint": "endpoint_a",
+                "endpoint_entry_date": "2026-01-01T00:00:00Z",
+                "resource_start_date": "2026-01-01",
+            }
+        }
+        mock_fetch_latest = mocker.patch(
+            "digital_land.expectations.checkpoints.dataset.fetch_latest_endpoint_resources_for_dataset",
+            return_value=latest,
+        )
+        frequencies = {
+            "test-dataset": {
+                "consideration": "test",
+                "stage": "On the platform",
+                "frequency": "Annually",
+            }
+        }
+        mock_fetch_frequencies = mocker.patch(
+            "digital_land.expectations.checkpoints.dataset.fetch_dataset_update_frequencies",
+            return_value=frequencies,
+        )
+        mock_function = mocker.create_autospec(
+            check_stale_data, return_value=(True, "passed", {})
+        )
+        mock_function.__name__ = "check_stale_data"
+        mocker.patch(
+            "digital_land.expectations.checkpoints.dataset.DatasetCheckpoint.operation_factory",
+            return_value=mock_function,
+        )
+
+        checkpoint = DatasetCheckpoint(
+            dataset="test-dataset",
+            file_path=sqlite3_with_entity_tables_path,
+            organisations=test_organisations,
+        )
+        rules = [
+            {
+                "datasets": "test-dataset",
+                "organisations": "local-authority:test;local-authority:test_2",
+                "operation": "check_stale_data",
+                "parameters": '{"organisation_entity": {{ organisation.entity }}}',
+                "name": "test expectation for {{ organisation.name }}",
+                "description": "",
+                "severity": "warning",
+                "responsibility": "external",
+            }
+        ]
+        checkpoint.load(rules)
+        checkpoint.run(prefetch_resources=True)
+
+        mock_fetch_latest.assert_called_once_with("test-dataset")
+        mock_fetch_frequencies.assert_called_once_with()
+        mock_fetch.assert_not_called()
+        mock_fetch_all.assert_not_called()
+
+        for call in mock_function.call_args_list:
+            assert call.kwargs["latest_endpoint_resources_cache"] == latest
+            assert call.kwargs["update_frequencies_cache"] == frequencies
+            assert "resources_cache" not in call.kwargs
+
+        for entry in checkpoint.log.entries:
+            assert set(json.loads(entry["parameters"])) == {"organisation_entity"}

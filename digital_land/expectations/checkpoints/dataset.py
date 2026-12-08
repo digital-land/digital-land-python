@@ -14,12 +14,15 @@ from ..log import ExpectationLog
 from ..operations.dataset import (
     check_fields_required_after_plan_event,
     check_overdue_plan_events,
+    check_stale_data,
     count_lpa_boundary,
     count_deleted_entities,
     duplicate_geometry_check,
     duplicate_name_check,
     fetch_active_resources_for_dataset,
     fetch_all_resources_for_dataset,
+    fetch_dataset_update_frequencies,
+    fetch_latest_endpoint_resources_for_dataset,
     name_is_a_code_check,
     name_is_a_placeholder_check,
     lbos_have_no_ended_date_check,
@@ -46,6 +49,7 @@ class DatasetCheckpoint(BaseCheckpoint):
         operation_map = {
             "check_fields_required_after_plan_event": check_fields_required_after_plan_event,
             "check_overdue_plan_events": check_overdue_plan_events,
+            "check_stale_data": check_stale_data,
             "count_lpa_boundary": count_lpa_boundary,
             "count_deleted_entities": count_deleted_entities,
             "duplicate_geometry_check": duplicate_geometry_check,
@@ -175,26 +179,43 @@ class DatasetCheckpoint(BaseCheckpoint):
             f"[expectations] Starting run for dataset '{self.dataset}' with {len(self.expectations)} expectations"
         )
 
-        resources_cache = None
-        all_resources_cache = None
+        caches = {}
         if prefetch_resources:
-            resources_cache = fetch_active_resources_for_dataset(self.dataset)
-            all_resources_cache = fetch_all_resources_for_dataset(self.dataset)
-            logger.warning("[expectations] Prefetched resources cache")
+            # only fetch the caches that a loaded operation accepts
+            accepted = set()
+            for expectation in self.expectations:
+                accepted.update(inspect.signature(expectation["operation"]).parameters)
+            if "resources_cache" in accepted:
+                caches["resources_cache"] = fetch_active_resources_for_dataset(
+                    self.dataset
+                )
+            if "all_resources_cache" in accepted:
+                caches["all_resources_cache"] = fetch_all_resources_for_dataset(
+                    self.dataset
+                )
+            if "latest_endpoint_resources_cache" in accepted:
+                caches["latest_endpoint_resources_cache"] = (
+                    fetch_latest_endpoint_resources_for_dataset(self.dataset)
+                )
+            if "update_frequencies_cache" in accepted:
+                caches["update_frequencies_cache"] = fetch_dataset_update_frequencies()
+            logger.warning(
+                f"[expectations] Prefetched {', '.join(caches) or 'no'} caches"
+            )
 
         for i, expectation in enumerate(self.expectations):
             # the caches hold every organisation's resources for the dataset, so they're
             # passed to the operation separately rather than added to the expectation's
-            # parameters, which are logged for every row
-            extra_params = {}
-            if resources_cache is not None:
-                operation = expectation["operation"]
-                operation_parameters = inspect.signature(operation).parameters
-                # only pass the caches to operations that explicitly accept them
-                if "resources_cache" in operation_parameters:
-                    extra_params["resources_cache"] = resources_cache
-                if "all_resources_cache" in operation_parameters:
-                    extra_params["all_resources_cache"] = all_resources_cache
+            # parameters, which are logged for every row. only operations that
+            # explicitly accept a cache are given it
+            operation_parameters = inspect.signature(
+                expectation["operation"]
+            ).parameters
+            extra_params = {
+                name: cache
+                for name, cache in caches.items()
+                if name in operation_parameters
+            }
 
             passed, message, details = self.run_expectation(expectation, extra_params)
 

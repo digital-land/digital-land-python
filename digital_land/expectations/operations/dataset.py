@@ -163,17 +163,7 @@ def _fetch_resources_for_dataset(dataset_name, active_only):
                   group by o.entity, rhe.resource
                   order by o.entity, rhe.resource"""
 
-    pages = []
-    offset = 0
-    while True:
-        page = _read_datasette_csv(
-            f"{sql} limit {DATASETTE_PAGE_SIZE} offset {offset}", dataset_name
-        )
-        pages.append(page)
-        if len(page) < DATASETTE_PAGE_SIZE:
-            break
-        offset += DATASETTE_PAGE_SIZE
-    df = pd.concat(pages, ignore_index=True)
+    df = _read_datasette_csv_paged(sql, dataset_name)
 
     logging.warning(
         f"[expectations] Fetched {len(df)} {'active' if active_only else 'historic'} resources for '{dataset_name}' from datasette"
@@ -203,6 +193,21 @@ def _read_datasette_csv(sql, dataset_name):
     )
 
 
+def _read_datasette_csv_paged(sql, dataset_name):
+    # sql must have a stable order by, so pages don't overlap or skip rows
+    pages = []
+    offset = 0
+    while True:
+        page = _read_datasette_csv(
+            f"{sql} limit {DATASETTE_PAGE_SIZE} offset {offset}", dataset_name
+        )
+        pages.append(page)
+        if len(page) < DATASETTE_PAGE_SIZE:
+            break
+        offset += DATASETTE_PAGE_SIZE
+    return pd.concat(pages, ignore_index=True)
+
+
 # Previously named count_deleted_entities() function
 def fetch_active_resources_for_dataset(dataset_name):
     return _fetch_resources_for_dataset(dataset_name, active_only=True)
@@ -210,6 +215,143 @@ def fetch_active_resources_for_dataset(dataset_name):
 
 def fetch_all_resources_for_dataset(dataset_name):
     return _fetch_resources_for_dataset(dataset_name, active_only=False)
+
+
+def _blank_if_missing(value):
+    # empty csv cells are read in as NaN
+    return "" if pd.isna(value) else str(value)
+
+
+def _fetch_latest_endpoint_resources(dataset_name, organisation_entity=None):
+    """
+    For each organisation, the latest resource on its most recently added active endpoint
+    that has ever returned a resource.
+
+    Only the newest endpoint is used, so an organisation fixing an old endpoint (e.g. a
+    previous year's brownfield-land register) doesn't make its data look up to date.
+    Resources which have since ended still count, as an endpoint that is now erroring
+    last changed on the date of its latest resource. An endpoint that has never returned
+    a resource is skipped, as it can't have updated the data.
+
+    returns: {organisation_entity: {"endpoint", "endpoint_entry_date", "resource_start_date"}}
+    """
+    organisation_filter = (
+        f"and o.entity = '{organisation_entity}'"
+        if organisation_entity is not None
+        else ""
+    )
+    sql = f"""select o.entity as organisation_entity, rhe.endpoint,
+                     max(rhe.endpoint_entry_date) as endpoint_entry_date,
+                     max(rhe.resource_start_date) as resource_start_date
+              from reporting_historic_endpoints rhe
+              join organisation o on rhe.organisation=o.organisation
+              where pipeline == '{dataset_name}' and rhe.resource != ""
+              and (endpoint_end_date == "" or endpoint_end_date is null)
+              {organisation_filter}
+              group by o.entity, rhe.endpoint
+              order by o.entity, rhe.endpoint"""
+
+    df = _read_datasette_csv_paged(sql, dataset_name)
+
+    latest = {}
+    for row in df.itertuples(index=False):
+        endpoint = {
+            "endpoint": row.endpoint,
+            "endpoint_entry_date": _blank_if_missing(row.endpoint_entry_date),
+            "resource_start_date": _blank_if_missing(row.resource_start_date),
+        }
+        current = latest.get(row.organisation_entity)
+        # dates are ISO strings so compare as text, the endpoint's own resource date
+        # only breaks a tie between endpoints added on the same day
+        if current is None or (
+            endpoint["endpoint_entry_date"],
+            endpoint["resource_start_date"],
+        ) > (current["endpoint_entry_date"], current["resource_start_date"]):
+            latest[row.organisation_entity] = endpoint
+
+    logging.warning(
+        f"[expectations] Fetched latest endpoint resources for {len(latest)} organisations for '{dataset_name}' from datasette"
+    )
+    return latest
+
+
+def fetch_latest_endpoint_resources_for_dataset(dataset_name):
+    return _fetch_latest_endpoint_resources(dataset_name)
+
+
+# the planning considerations are the source of truth for how often a dataset should be updated
+PLANNING_CONSIDERATIONS_URL = (
+    "https://design.planning.data.gov.uk/consideration/planning-considerations.csv"
+)
+
+FREQUENCY_IN_DAYS = {
+    "Daily": 1,
+    "Weekly": 7,
+    "Fortnightly": 14,
+    "Every 6 weeks": 42,
+    "Monthly": 30,
+    "Quarterly": 90,
+    "Every 6 months": 182,
+    "Annually": 365,
+    "Every 2 years": 730,
+}
+
+# used when a dataset's consideration isn't on the platform yet, or has no fixed
+# frequency (e.g. Ad hoc or Unknown)
+DEFAULT_MAX_DAYS = 365
+
+
+def fetch_dataset_update_frequencies():
+    """
+    Reads each dataset's expected update frequency from the planning considerations.
+
+    returns: {dataset: {"consideration", "stage", "frequency"}}
+    """
+    max_retries = 10
+    for attempt in range(max_retries):
+        try:
+            considerations = pd.read_csv(
+                PLANNING_CONSIDERATIONS_URL, dtype=str, keep_default_na=False
+            )
+            break
+        except (urllib.error.HTTPError, urllib.error.URLError) as e:
+            logging.warning(
+                f"Error fetching the planning considerations, "
+                f"attempt {attempt + 1}/{max_retries}: {e}. Retrying in 60s..."
+            )
+            time.sleep(60)
+    else:
+        raise Exception("Failed to fetch the planning considerations")
+
+    frequencies = {}
+    for row in considerations.itertuples(index=False):
+        for dataset in filter(None, (d.strip() for d in row.datasets.split(";"))):
+            # a dataset under more than one consideration uses the one on the platform
+            if (
+                dataset not in frequencies
+                or frequencies[dataset]["stage"] != "On the platform"
+            ):
+                frequencies[dataset] = {
+                    "consideration": row.slug,
+                    "stage": row.stage,
+                    "frequency": row.frequency_of_updates,
+                }
+    return frequencies
+
+
+def _max_days_for_dataset(dataset, update_frequencies):
+    """
+    How many days old a dataset's data can be: its consideration's frequency of updates
+    once the consideration is on the platform, otherwise DEFAULT_MAX_DAYS.
+    """
+    consideration = update_frequencies.get(dataset)
+    if (
+        consideration
+        and consideration["stage"] == "On the platform"
+        and consideration["frequency"] in FREQUENCY_IN_DAYS
+    ):
+        return FREQUENCY_IN_DAYS[consideration["frequency"]], consideration["frequency"]
+    return DEFAULT_MAX_DAYS, None
 
 
 def _fetch_organisation_resources(db_name, organisation_entity, active_only):
@@ -331,6 +473,93 @@ def count_deleted_entities(
         "actual": actual,
         "expected": expected,
         "entities": entities,
+    }
+
+    return result, message, details
+
+
+def check_stale_data(
+    conn,
+    organisation_entity: int,
+    today: str = None,
+    latest_endpoint_resources_cache: dict = None,
+    update_frequencies_cache: dict = None,
+):
+    """
+    Checks the organisation has updated its data within the dataset's expected update
+    frequency, using the start date of the latest resource on its most recently added
+    active endpoint that has ever returned a resource (see _fetch_latest_endpoint_resources).
+
+    The frequency comes from the dataset's planning consideration once it is on the
+    platform, otherwise DEFAULT_MAX_DAYS is used (see _max_days_for_dataset).
+
+    An organisation without an active endpoint passes, as data can only be stale if
+    the organisation can update it, missing endpoints are flagged elsewhere.
+
+    args:
+        conn: connection to the dataset being checked, created by the checkpoint class
+        organisation_entity: the organisation being checked
+        today: date to compare against as YYYY-MM-DD, defaults to the current date
+        latest_endpoint_resources_cache: output of
+            fetch_latest_endpoint_resources_for_dataset, passed in by the checkpoint
+            so datasette is queried once per dataset rather than once per organisation
+        update_frequencies_cache: output of fetch_dataset_update_frequencies, passed
+            in by the checkpoint so the considerations are fetched once per dataset
+    """
+    db_path = conn.execute("PRAGMA database_list").fetchall()[0][2]
+    db_name = os.path.splitext(os.path.basename(db_path))[0]
+
+    if update_frequencies_cache is None:
+        update_frequencies_cache = fetch_dataset_update_frequencies()
+    max_days, frequency = _max_days_for_dataset(db_name, update_frequencies_cache)
+
+    if latest_endpoint_resources_cache is not None:
+        latest = latest_endpoint_resources_cache.get(organisation_entity)
+    else:
+        latest = _fetch_latest_endpoint_resources(db_name, organisation_entity).get(
+            organisation_entity
+        )
+
+    if not latest or not latest["resource_start_date"]:
+        details = {
+            "failures": [],
+            "actual": None,
+            "expected": max_days,
+            "frequency": frequency,
+        }
+        return True, "there is no active endpoint to check", details
+
+    today = today or datetime.now().strftime("%Y-%m-%d")
+    days_since_update = (
+        datetime.strptime(today, "%Y-%m-%d")
+        - datetime.strptime(latest["resource_start_date"][:10], "%Y-%m-%d")
+    ).days
+
+    result = days_since_update <= max_days
+    failures = (
+        []
+        if result
+        else [
+            {
+                "organisation_entity": str(organisation_entity),
+                "endpoint": latest["endpoint"],
+                "resource_start_date": latest["resource_start_date"],
+                "days_since_update": days_since_update,
+            }
+        ]
+    )
+    message = (
+        f"{db_name} data was last updated {days_since_update} days ago, "
+        f"{'within' if result else 'more than'} the {max_days} days expected "
+        f"({frequency or 'default, no frequency set on the consideration'})"
+    )
+    details = {
+        "failures": failures,
+        "actual": days_since_update,
+        "expected": max_days,
+        "frequency": frequency,
+        "endpoint": latest["endpoint"],
+        "resource_start_date": latest["resource_start_date"],
     }
 
     return result, message, details
