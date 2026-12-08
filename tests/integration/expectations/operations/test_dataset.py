@@ -173,11 +173,13 @@ def fake_datasette(mocker):
     datasette's max_returned_rows like the real service."""
     conn = sqlite3.connect(":memory:")
     conn.execute("CREATE TABLE organisation (organisation TEXT, entity INTEGER)")
-    conn.execute("""CREATE TABLE reporting_historic_endpoints (
+    conn.execute(
+        """CREATE TABLE reporting_historic_endpoints (
             organisation TEXT, pipeline TEXT, endpoint TEXT, resource TEXT, resource_end_date TEXT,
             endpoint_end_date TEXT DEFAULT '', endpoint_entry_date TEXT DEFAULT '',
             resource_start_date TEXT DEFAULT ''
-        )""")
+        )"""
+    )
 
     def read_csv(url):
         sql = urllib.parse.parse_qs(urllib.parse.urlparse(url).query)["sql"][0]
@@ -1030,13 +1032,15 @@ def plan_timetable_path(tmp_path):
     """a minimal built plan-timetable sqlite, matching the dataset entity schema"""
     plan_timetable_path = tmp_path / "plan-timetable.sqlite3"
     with spatialite.connect(plan_timetable_path) as con:
-        con.execute("""
+        con.execute(
+            """
             CREATE TABLE entity (
                 entity INTEGER PRIMARY KEY,
                 json JSON,
                 reference TEXT
             );
-        """)
+        """
+        )
         rows = [
             # consultation started in the past, this plan is gated on
             (1, "started-plan", "proposed-plan-consultation-start", "2024-12-12"),
@@ -1446,13 +1450,15 @@ def listed_building_path(tmp_path):
     dataset fetched during assemble"""
     listed_building_path = tmp_path / "listed-building.sqlite3"
     with spatialite.connect(listed_building_path) as con:
-        con.execute("""
+        con.execute(
+            """
             CREATE TABLE entity (
                 entity INTEGER PRIMARY KEY,
                 name TEXT,
                 reference TEXT
             );
-        """)
+        """
+        )
         con.executemany(
             "INSERT INTO entity (entity, name, reference) VALUES (?, ?, ?)",
             [
@@ -1935,7 +1941,8 @@ def listed_building_outline_path(tmp_path):
     dataset fetched during assemble"""
     listed_building_path = tmp_path / "listed-building-outline-ed.sqlite3"
     with spatialite.connect(listed_building_path) as con:
-        con.execute("""
+        con.execute(
+            """
             CREATE TABLE entity (
                 entity INTEGER PRIMARY KEY,
                 name TEXT,
@@ -1943,7 +1950,8 @@ def listed_building_outline_path(tmp_path):
                 end_date TEXT,
                 json JSON
             );
-        """)
+        """
+        )
         con.executemany(
             "INSERT INTO entity (entity, name, reference, end_date, json) VALUES (?, ?, ?, ?, ?)",
             [

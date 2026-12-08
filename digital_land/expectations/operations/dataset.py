@@ -625,25 +625,29 @@ def duplicate_geometry_check(conn, spatial_field: str):
     conn.execute(
         "SELECT InitSpatialMetadata(1);"
     )  # Initialise spatial metadata if it hasn't already, required to use AddGeometryColumn
-    conn.execute("""
+    conn.execute(
+        """
         CREATE TABLE entity_spatial (
             entity INTEGER,
             reference TEXT,
             organisation_entity INTEGER
         );
-    """)
+    """
+    )
     # Add geometry column with SRID 0 (ie no co-ordinate reference system)
     if spatial_field == "geometry":
         conn.execute(
             "SELECT AddGeometryColumn('entity_spatial', 'geom', 0, 'GEOMETRY', 'XY');"
         )
         # Insert data into new table
-        conn.execute(f"""
+        conn.execute(
+            f"""
             INSERT INTO entity_spatial (entity, reference, organisation_entity, geom)
             SELECT entity, reference, organisation_entity, ST_GeomFromText({spatial_field}, 0)
             FROM entity
             WHERE {spatial_field} IS NOT NULL AND {spatial_field} != '';
-        """)
+        """
+        )
         # Create the spatial index
         conn.execute("SELECT CreateSpatialIndex('entity_spatial', 'geom');")
     elif spatial_field == "point":
@@ -651,12 +655,14 @@ def duplicate_geometry_check(conn, spatial_field: str):
             "SELECT AddGeometryColumn('entity_spatial', 'point', 0, 'POINT', 'XY');"
         )
         # Insert data into new table
-        conn.execute(f"""
+        conn.execute(
+            f"""
             INSERT INTO entity_spatial (entity, reference, organisation_entity, point)
             SELECT entity, reference, organisation_entity, ST_PointFromText({spatial_field}, 0)
             FROM entity
             WHERE {spatial_field} IS NOT NULL AND {spatial_field} != '';
-        """)
+        """
+        )
         conn.execute("SELECT CreateSpatialIndex('entity_spatial', 'point');")
 
     # Now perform duplicate check using new table
