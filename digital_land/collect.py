@@ -169,6 +169,9 @@ class Collector:
                     ("application/json", "application/geo+json", "application/xml")
                 ):
                     content = self.strip_variable_content(content)
+            elif log["status"] == "200":
+                # a web page, not data, so it is not saved
+                log["exception"] = "HTMLResponse"
         return log, content
 
     def fetch(
@@ -254,6 +257,8 @@ class Collector:
             except Exception as exception:
                 logging.warning(f"Failed to save data from '{url} ({exception})")
                 log["exception"] = type(exception).__name__
+        elif log.get("status") == "200" and not log.get("exception"):
+            log["exception"] = "EmptyResponse"
 
         return FetchStatus.FAILED
 

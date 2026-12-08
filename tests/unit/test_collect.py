@@ -222,6 +222,46 @@ def test_resource_not_bytes(collector):
     assert log["exception"] == "TypeError"
 
 
+@responses.activate
+def test_fetch_html_response_is_not_saved_and_says_why(collector):
+    url = "http://some.url"
+    responses.add(
+        responses.GET, url, body="<html>Not found</html>", content_type="text/html"
+    )
+
+    status, log = collector.fetch(url)
+
+    assert status == FetchStatus.FAILED
+    assert log["status"] == "200"
+    assert log["exception"] == "HTMLResponse"
+    assert "resource" not in log
+
+
+@responses.activate
+def test_fetch_empty_response_says_why(collector):
+    url = "http://some.url"
+    responses.add(responses.GET, url, body="")
+
+    status, log = collector.fetch(url)
+
+    assert status == FetchStatus.FAILED
+    assert log["status"] == "200"
+    assert log["exception"] == "EmptyResponse"
+    assert "resource" not in log
+
+
+@responses.activate
+def test_fetch_error_status_has_no_exception(collector):
+    url = "http://some.url"
+    responses.add(responses.GET, url, body="", status=404)
+
+    status, log = collector.fetch(url)
+
+    assert status == FetchStatus.FAILED
+    assert log["status"] == "404"
+    assert "exception" not in log
+
+
 def test_fetch_passes_parameters_to_arcgis_plugin(collector, mocker):
     captured = {}
 
