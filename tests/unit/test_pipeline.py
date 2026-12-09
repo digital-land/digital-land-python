@@ -605,7 +605,12 @@ class TestPipeLine:
         from digital_land import __version__
 
         mocker.patch("digital_land.pipeline.Pipeline.file_reader", lambda self, f: [])
-        mocker.patch("digital_land.pipeline.main.hash_directory", return_value="abc123")
+        mocker.patch(
+            "digital_land.utils.transform_keys.transform_version", return_value="v"
+        )
+        mocker.patch(
+            "digital_land.utils.transform_keys.hash_directory", return_value="abc123"
+        )
 
         p = Pipeline("any_path", "test-dataset")
         p.specification = None
@@ -616,7 +621,10 @@ class TestPipeLine:
     def test_init_logs_sets_config_hash(self, mocker):
         mocker.patch("digital_land.pipeline.Pipeline.file_reader", lambda self, f: [])
         mocker.patch(
-            "digital_land.pipeline.main.hash_directory",
+            "digital_land.utils.transform_keys.transform_version", return_value="v"
+        )
+        mocker.patch(
+            "digital_land.utils.transform_keys.hash_directory",
             return_value="config-hash-value",
         )
 
@@ -629,7 +637,11 @@ class TestPipeLine:
     def test_init_logs_sets_specification_hash(self, mocker):
         mocker.patch("digital_land.pipeline.Pipeline.file_reader", lambda self, f: [])
         mocker.patch(
-            "digital_land.pipeline.main.hash_directory", return_value="spec-hash-value"
+            "digital_land.utils.transform_keys.transform_version", return_value="v"
+        )
+        mocker.patch(
+            "digital_land.utils.transform_keys.hash_directory",
+            return_value="spec-hash-value",
         )
 
         spec = mocker.MagicMock()
@@ -644,7 +656,10 @@ class TestPipeLine:
     def test_init_logs_handles_hash_error_gracefully(self, mocker):
         mocker.patch("digital_land.pipeline.Pipeline.file_reader", lambda self, f: [])
         mocker.patch(
-            "digital_land.pipeline.main.hash_directory",
+            "digital_land.utils.transform_keys.transform_version", return_value="v"
+        )
+        mocker.patch(
+            "digital_land.utils.transform_keys.hash_directory",
             side_effect=RuntimeError("dir not found"),
         )
 

@@ -45,3 +45,15 @@ def hash_directory(dir, exclude=[]):
                 hash.update(data)
 
     return hash.digest().hex()
+
+
+def hash_file(path):
+    """Returns a SHA1 hex digest of the contents of a file."""
+    hash = hashlib.sha1()
+    with open(path, "rb") as f:
+        while True:
+            data = f.read(_chunk_size)
+            if not data:
+                break
+            hash.update(data)
+    return hash.digest().hex()

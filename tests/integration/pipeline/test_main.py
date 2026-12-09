@@ -10,6 +10,8 @@ from digital_land.pipeline import Lookups
 from digital_land.pipeline.main import count_distinct_entities
 from digital_land.specification import Specification
 from digital_land.organisation import Organisation
+from digital_land.utils.hash_utils import hash_file
+from digital_land.utils.transform_keys import transform_version
 
 logger = logging.getLogger(__name__)
 
@@ -1184,3 +1186,36 @@ def test_pipeline_transform_records_resource_with_data_as_success(
     )
 
     assert status == "success"
+
+
+def test_pipeline_transform_records_transform_keys_and_output_hash(
+    specification_dir, organisation_path, test_resource_file, tmp_path
+):
+    pipeline_dir = tmp_path / "pipeline"
+    pipeline_dir.mkdir()
+    dataset_name = "central-activities-zone"
+    pd.DataFrame(get_test_column_config(dataset_name)).to_csv(
+        f"{pipeline_dir}/column.csv", index=False
+    )
+    pd.DataFrame(get_test_lookup_config()).to_csv(
+        f"{pipeline_dir}/lookup.csv", index=False
+    )
+    spec = Specification(specification_dir)
+    org = Organisation(organisation_path=organisation_path)
+    pipeline = Pipeline(str(pipeline_dir), dataset_name, specification=spec)
+    output_path = tmp_path / "output" / "transformed.csv"
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    pipeline.transform(
+        input_path=test_resource_file,
+        output_path=output_path,
+        organisation=org,
+        resource=test_resource_file,
+        valid_category_values={},
+        organisations=["local-authority:LBH"],
+    )
+
+    log = pipeline.dataset_resource_log
+    assert log.output_hash == hash_file(str(output_path))
+    assert log.organisation_hash == hash_file(str(organisation_path))
+    assert log.transform_version == transform_version()
