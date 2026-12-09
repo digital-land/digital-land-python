@@ -216,3 +216,41 @@ def test_dataset_resource_log_saves_when_previous_log_unreadable(tmp_path):
     row = _read_row(path)
     assert row["output-hash"] == "abc"
     assert row["output-changed"] == ""
+
+
+def _keyed_log(transform_version="tv", config_hash="ch", specification_hash="sh"):
+    log = DatasetResourceLog(dataset="dataset", resource="resource")
+    log.transform_version = transform_version
+    log.config_hash = config_hash
+    log.specification_hash = specification_hash
+    return log
+
+
+@pytest.mark.parametrize(
+    "current, expected",
+    [
+        ({}, "false"),
+        ({"transform_version": "tv2"}, "true"),
+        ({"config_hash": "ch2"}, "true"),
+        ({"specification_hash": "sh2"}, "true"),
+        ({"transform_version": ""}, ""),
+    ],
+)
+def test_dataset_resource_log_compares_transform_keys_with_log_it_replaces(
+    tmp_path, current, expected
+):
+    path = tmp_path / "resource.csv"
+    _keyed_log().save(str(path))
+
+    _keyed_log(**current).save(str(path))
+
+    assert _read_row(path)["transform-keys-changed"] == expected
+
+
+def test_dataset_resource_log_transform_keys_changed_blank_when_previous_log_has_no_transform_version(
+    tmp_path,
+):
+    path = tmp_path / "resource.csv"
+    path.write_text("dataset,resource,config-hash\ndataset,resource,ch\n")
+    _keyed_log().save(str(path))
+    assert _read_row(path)["transform-keys-changed"] == ""
