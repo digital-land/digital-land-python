@@ -1,5 +1,5 @@
 import pytest
-from digital_land.utils.hash_utils import hash_directory
+from digital_land.utils.hash_utils import hash_directory, hash_file
 
 
 def test_hash_directory_returns_hex_string(tmp_path):
@@ -57,3 +57,17 @@ def test_hash_directory_exclude_is_stable_when_excluded_file_changes(tmp_path):
     hash_before = hash_directory(str(tmp_path), exclude=["exclude"])
     excluded.write_text("changed")
     assert hash_directory(str(tmp_path), exclude=["exclude"]) == hash_before
+
+
+def test_hash_file_is_stable(tmp_path):
+    f = tmp_path / "file.txt"
+    f.write_text("hello")
+    assert hash_file(str(f)) == hash_file(str(f))
+
+
+def test_hash_file_changes_on_content_change(tmp_path):
+    f = tmp_path / "file.txt"
+    f.write_text("hello")
+    hash_before = hash_file(str(f))
+    f.write_text("world")
+    assert hash_file(str(f)) != hash_before

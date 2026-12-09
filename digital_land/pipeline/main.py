@@ -8,8 +8,8 @@ import polars as pl
 from pathlib import Path
 from typing import Dict, List, Optional
 
-from digital_land import __version__
-from digital_land.utils.hash_utils import hash_directory
+from digital_land.utils.hash_utils import hash_file
+from digital_land.utils.transform_keys import transform_keys
 
 from digital_land.organisation import Organisation
 
@@ -490,27 +490,23 @@ class Pipeline:
         spec.loader.exec_module(module)
         return module.PipelineCallback
 
-    def init_logs(self, dataset, resource):
+    def init_logs(self, dataset, resource, organisation_path=None):
         self._status = PipelineStatus.RUNNING
         self.issue_log = IssueLog(dataset=dataset, resource=resource)
         self.column_field_log = ColumnFieldLog(dataset=dataset, resource=resource)
         self.dataset_resource_log = DatasetResourceLog(
             dataset=dataset, resource=resource
         )
-        self.dataset_resource_log.code_version = __version__
-        try:
-            self.dataset_resource_log.config_hash = hash_directory(self.path)
-        except Exception:
-            logging.warning(f"Could not hash pipeline config directory: {self.path}")
-        if self.specification:
-            try:
-                self.dataset_resource_log.specification_hash = hash_directory(
-                    self.specification.path
-                )
-            except Exception:
-                logging.warning(
-                    f"Could not hash specification directory: {self.specification.path}"
-                )
+        keys = transform_keys(
+            self.path,
+            specification_dir=self.specification.path if self.specification else None,
+            organisation_path=organisation_path,
+        )
+        self.dataset_resource_log.code_version = keys.code_version
+        self.dataset_resource_log.config_hash = keys.config_hash
+        self.dataset_resource_log.specification_hash = keys.specification_hash
+        self.dataset_resource_log.transform_version = keys.transform_version
+        self.dataset_resource_log.organisation_hash = keys.organisation_hash
         self.converted_resource_log = ConvertedResourceLog(
             dataset=dataset, resource=resource
         )
@@ -671,7 +667,11 @@ class Pipeline:
         entity_range_max = self.specification.get_dataset_entity_max(dataset)
 
         # init logs for this resource run and set current runtime resource, sets pipeline status to running
-        self.init_logs(dataset, resource)
+        self.init_logs(
+            dataset,
+            resource,
+            organisation_path=getattr(organisation, "organisation_path", None),
+        )
 
         # resource specific default values
         if len(organisations) == 1:
@@ -793,6 +793,7 @@ class Pipeline:
 
         self.run(*phases)
         self.dataset_resource_log.entity_count = count_distinct_entities(output_path)
+        self.dataset_resource_log.output_hash = hash_file(output_path)
         self.record_rowless_conversion(parse_phase.fieldnames, map_phase)
 
         # In the FactCombinePhase, when combine_fields has some values, we check for duplicates and combine values.

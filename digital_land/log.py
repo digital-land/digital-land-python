@@ -211,6 +211,10 @@ class DatasetResourceLog(Log):
         "code-version",
         "config-hash",
         "specification-hash",
+        "transform-version",
+        "organisation-hash",
+        "output-hash",
+        "output-changed",
     ]
 
     def __init__(self, *args, **kwargs):
@@ -224,6 +228,10 @@ class DatasetResourceLog(Log):
         self.code_version = ""
         self.config_hash = ""
         self.specification_hash = ""
+        self.transform_version = ""
+        self.organisation_hash = ""
+        self.output_hash = ""
+        self.output_changed = ""
 
     def add(self):
         self.rows.append(
@@ -239,12 +247,33 @@ class DatasetResourceLog(Log):
                 "code-version": self.code_version,
                 "config-hash": self.config_hash,
                 "specification-hash": self.specification_hash,
+                "transform-version": self.transform_version,
+                "organisation-hash": self.organisation_hash,
+                "output-hash": self.output_hash,
+                "output-changed": self.output_changed,
             }
         )
 
-    def save(self, *args, **kwargs):
+    def save(self, path=None, f=None):
+        if path:
+            self.output_changed = self.compare_output_hash(path)
         self.add()
-        super().save(*args, **kwargs)
+        super().save(path=path, f=f)
+
+    def compare_output_hash(self, path):
+        """Compare the output hash with the one in the log at path, which this
+        save replaces: "true" if they differ, "false" if they match, blank if
+        either is unknown."""
+        if not self.output_hash or not os.path.isfile(path):
+            return ""
+        try:
+            with open(path, newline="") as f:
+                previous = next(csv.DictReader(f), {}).get("output-hash") or ""
+        except Exception:
+            return ""
+        if not previous:
+            return ""
+        return "true" if previous != self.output_hash else "false"
 
 
 class ConvertedResourceLog(Log):
