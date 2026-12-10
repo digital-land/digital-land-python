@@ -268,3 +268,37 @@ def test_recalculate_source_hashes_fills_missing_source_id():
         collection.source.entries[0]["source"]
         == hashlib.md5(b"local-plan|local-authority:AAA|some-endpoint").hexdigest()
     )
+
+
+@pytest.mark.parametrize("environment", ["staging", ""])
+def test_add_source_endpoint_keeps_environment(environment):
+    collection = Collection(name="local-plan")
+    entry = {
+        "endpoint-url": "https://example.com/plan-timetable.csv",
+        "organisation": "local-authority:AAA",
+        "pipelines": "plan-timetable",
+    }
+    if environment:
+        entry["environment"] = environment
+
+    assert collection.add_source_endpoint(entry)
+
+    assert collection.endpoint.entries[0]["environment"] == environment
+
+
+def test_endpoint_csv_without_environment_column_saves_with_blank_environment(
+    tmp_path,
+):
+    (tmp_path / "endpoint.csv").write_text(
+        "endpoint,endpoint-url,parameters,plugin,entry-date,start-date,end-date\n"
+        "abc,https://example.com/data.csv,,,2026-01-01,2026-01-01,\n"
+    )
+    store = CSVStore(Schema("endpoint"))
+    store.load_csv(directory=tmp_path)
+
+    store.save_csv(directory=tmp_path)
+
+    assert (tmp_path / "endpoint.csv").read_text().splitlines() == [
+        "endpoint,endpoint-url,parameters,plugin,entry-date,start-date,end-date,environment",
+        "abc,https://example.com/data.csv,,,2026-01-01,2026-01-01,,",
+    ]
