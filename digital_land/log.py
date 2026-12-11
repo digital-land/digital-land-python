@@ -211,6 +211,11 @@ class DatasetResourceLog(Log):
         "code-version",
         "config-hash",
         "specification-hash",
+        "transform-version",
+        "organisation-hash",
+        "output-hash",
+        "output-changed",
+        "transform-keys-changed",
     ]
 
     def __init__(self, *args, **kwargs):
@@ -224,6 +229,11 @@ class DatasetResourceLog(Log):
         self.code_version = ""
         self.config_hash = ""
         self.specification_hash = ""
+        self.transform_version = ""
+        self.organisation_hash = ""
+        self.output_hash = ""
+        self.output_changed = ""
+        self.transform_keys_changed = ""
 
     def add(self):
         self.rows.append(
@@ -239,17 +249,64 @@ class DatasetResourceLog(Log):
                 "code-version": self.code_version,
                 "config-hash": self.config_hash,
                 "specification-hash": self.specification_hash,
+                "transform-version": self.transform_version,
+                "organisation-hash": self.organisation_hash,
+                "output-hash": self.output_hash,
+                "output-changed": self.output_changed,
+                "transform-keys-changed": self.transform_keys_changed,
             }
         )
 
-    def save(self, *args, **kwargs):
+    def save(self, path=None, f=None):
+        if path:
+            previous = self.read_previous_log(path)
+            self.output_changed = self.compare_output_hash(previous)
+            self.transform_keys_changed = self.compare_transform_keys(previous)
         self.add()
-        super().save(*args, **kwargs)
+        super().save(path=path, f=f)
+
+    @staticmethod
+    def read_previous_log(path):
+        """The row of the log at path, which this save replaces, or an empty
+        dict if there is none or it cannot be read."""
+        if not os.path.isfile(path):
+            return {}
+        try:
+            with open(path, newline="") as f:
+                return next(csv.DictReader(f), {})
+        except Exception:
+            return {}
+
+    def compare_output_hash(self, previous):
+        """Return "true" if the output hash differs from the previous log's,
+        "false" if it matches, blank if either is unknown."""
+        previous_hash = previous.get("output-hash") or ""
+        if not self.output_hash or not previous_hash:
+            return ""
+        return "true" if previous_hash != self.output_hash else "false"
+
+    def compare_transform_keys(self, previous):
+        """Return "true" if the transform version, config hash or specification
+        hash differs from the previous log's, "false" if all match, blank if
+        either log has no transform version."""
+        if not self.transform_version or not previous.get("transform-version"):
+            return ""
+        keys = {
+            "transform-version": self.transform_version,
+            "config-hash": self.config_hash,
+            "specification-hash": self.specification_hash,
+        }
+        changed = any((previous.get(key) or "") != value for key, value in keys.items())
+        return "true" if changed else "false"
 
 
 class ConvertedResourceLog(Log):
     Success = "success"
     Failed = "failed"
+    # converted, but gave no data rows: a valid file for the dataset with no rows
+    # in it, or something that isn't data, such as an error message sent with a 200
+    Empty = "empty"
+    NotData = "not-data"
 
     fieldnames = ["dataset", "resource", "elapsed", "status", "exception"]
 
@@ -263,3 +320,12 @@ class ConvertedResourceLog(Log):
                 "exception": exception,
             }
         )
+
+    def set_status(self, status):
+        """Change the status recorded for the resource.
+
+        The row is added when the resource is converted, before its rows are read,
+        so a status that depends on what the rows held is set afterwards.
+        """
+        if self.rows:
+            self.rows[-1]["status"] = status

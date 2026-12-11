@@ -9,14 +9,19 @@ import urllib
 from digital_land.expectations.operations.dataset import (
     check_columns,
     check_fields_required_after_plan_event,
+    check_overdue_plan_events,
+    check_stale_data,
     count_lpa_boundary,
     count_deleted_entities,
     duplicate_geometry_check,
     duplicate_name_check,
     fetch_active_resources_for_dataset,
     fetch_all_resources_for_dataset,
+    fetch_dataset_update_frequencies,
+    fetch_latest_endpoint_resources_for_dataset,
     name_is_a_code_check,
     name_is_a_placeholder_check,
+    lbos_have_no_ended_date_check,
 )
 
 
@@ -155,6 +160,13 @@ def test_fetch_all_resources_for_dataset_includes_ended_resources(mocker):
     assert "resource_end_date" not in mock_read_csv.call_args.args[0]
 
 
+RHE_INSERT = """INSERT INTO reporting_historic_endpoints
+    (organisation, pipeline, endpoint, resource, resource_end_date) VALUES (?, ?, ?, ?, ?)"""
+RHE_INSERT_WITH_ENDPOINT_END_DATE = """INSERT INTO reporting_historic_endpoints
+    (organisation, pipeline, endpoint, resource, resource_end_date, endpoint_end_date)
+    VALUES (?, ?, ?, ?, ?, ?)"""
+
+
 @pytest.fixture
 def fake_datasette(mocker):
     """Answer datasette CSV queries from an in-memory reporting database, cut off at
@@ -163,7 +175,9 @@ def fake_datasette(mocker):
     conn.execute("CREATE TABLE organisation (organisation TEXT, entity INTEGER)")
     conn.execute(
         """CREATE TABLE reporting_historic_endpoints (
-            organisation TEXT, pipeline TEXT, endpoint TEXT, resource TEXT, resource_end_date TEXT
+            organisation TEXT, pipeline TEXT, endpoint TEXT, resource TEXT, resource_end_date TEXT,
+            endpoint_end_date TEXT DEFAULT '', endpoint_entry_date TEXT DEFAULT '',
+            resource_start_date TEXT DEFAULT ''
         )"""
     )
 
@@ -183,7 +197,7 @@ def test_fetch_active_resources_for_dataset_ignores_rows_without_a_resource(
     )
     # log rows for days the endpoint returned no resource, then its active resource
     fake_datasette.executemany(
-        "INSERT INTO reporting_historic_endpoints VALUES (?, ?, ?, ?, ?)",
+        RHE_INSERT,
         [("local-authority:LBH", "test-dataset", "endpoint_a", "", None)] * 3
         + [("local-authority:LBH", "test-dataset", "endpoint_a", "resource_a", "")],
     )
@@ -193,6 +207,66 @@ def test_fetch_active_resources_for_dataset_ignores_rows_without_a_resource(
     assert result == {192: ["resource_a"]}
 
 
+def test_fetch_active_resources_for_dataset_keeps_every_active_resource_on_an_endpoint(
+    fake_datasette,
+):
+    """
+    An endpoint can have more than one resource without an end date (e.g. the day a
+    new resource is collected); all of them are active, not an arbitrary one.
+    """
+    fake_datasette.execute(
+        "INSERT INTO organisation VALUES ('local-authority:WBK', 263)"
+    )
+    fake_datasette.executemany(
+        RHE_INSERT,
+        [
+            ("local-authority:WBK", "test-dataset", "endpoint_a", "resource_old", ""),
+            ("local-authority:WBK", "test-dataset", "endpoint_a", "resource_new", ""),
+        ],
+    )
+
+    result = fetch_active_resources_for_dataset("test-dataset")
+
+    assert result == {263: ["resource_new", "resource_old"]}
+
+
+def test_fetch_active_resources_for_dataset_ignores_end_dated_endpoints(
+    fake_datasette,
+):
+    """
+    A resource on an end-dated endpoint isn't active, even if the resource itself was
+    never given an end date.
+    """
+    fake_datasette.execute(
+        "INSERT INTO organisation VALUES ('local-authority:ROT', 271)"
+    )
+    fake_datasette.executemany(
+        RHE_INSERT_WITH_ENDPOINT_END_DATE,
+        [
+            (
+                "local-authority:ROT",
+                "test-dataset",
+                "endpoint_ended",
+                "resource_stale",
+                "",
+                "2019-11-03",
+            ),
+            (
+                "local-authority:ROT",
+                "test-dataset",
+                "endpoint_live",
+                "resource_live",
+                "",
+                "",
+            ),
+        ],
+    )
+
+    result = fetch_active_resources_for_dataset("test-dataset")
+
+    assert result == {271: ["resource_live"]}
+
+
 def test_fetch_all_resources_for_dataset_reads_past_the_datasette_row_limit(
     fake_datasette,
 ):
@@ -200,7 +274,7 @@ def test_fetch_all_resources_for_dataset_reads_past_the_datasette_row_limit(
         "INSERT INTO organisation VALUES ('local-authority:LBH', 192)"
     )
     fake_datasette.executemany(
-        "INSERT INTO reporting_historic_endpoints VALUES (?, ?, ?, ?, ?)",
+        RHE_INSERT,
         [
             (
                 "local-authority:LBH",
@@ -335,6 +409,65 @@ def test_count_deleted_entities_none_deleted(dataset_path, mocker):
     assert passed, f"expected 0 deleted but got {details['actual']}"
     assert details["actual"] == 0
     assert details["entities"] == []
+
+
+def test_count_deleted_entities_skips_organisation_with_no_active_resource(
+    dataset_path, mocker
+):
+    """
+    An organisation with historic resources but no active one (e.g. a failing or
+    retired endpoint) is skipped rather than having every entity flagged as deleted.
+    """
+    test_entity_data = pd.DataFrame.from_dict(
+        {
+            "entity": ["1001", "1002"],
+            "name": ["test1", "test2"],
+            "organisation_entity": [109, 109],
+            "reference": ["ref1", "ref2"],
+        }
+    )
+
+    test_fact_resource_data = pd.DataFrame.from_dict(
+        {
+            "fact": ["fact-a", "fact-b"],
+            "entity": ["1001", "1002"],
+            "resource": ["res-ended", "res-ended"],
+            "entry_number": ["1", "2"],
+        }
+    )
+
+    test_fact_data = pd.DataFrame.from_dict(
+        {
+            "fact": ["fact-a", "fact-b"],
+            "entity": ["1001", "1002"],
+            "field": ["name", "name"],
+            "value": ["test1", "test2"],
+        }
+    )
+
+    mock_read_csv = mocker.patch("pandas.read_csv")
+
+    with spatialite.connect(dataset_path) as conn:
+        test_entity_data.to_sql("entity", conn, if_exists="replace", index=False)
+        test_fact_resource_data.to_sql(
+            "fact_resource", conn, if_exists="replace", index=False
+        )
+        test_fact_data.to_sql("fact", conn, if_exists="replace", index=False)
+
+        passed, message, details = count_deleted_entities(
+            conn,
+            expected=0,
+            organisation_entity=109,
+            resources_cache={},
+            all_resources_cache={109: ["res-ended"]},
+        )
+
+    mock_read_csv.assert_not_called()
+    assert passed, f"expected to be skipped but flagged {details['entities']}"
+    assert "no active resources" in message
+    assert details["actual"] == 0
+    assert details["entities"] == []
+    assert details["failures"] == []
 
 
 def test_count_deleted_entities_org_isolation(dataset_path, mocker):
@@ -1047,6 +1180,201 @@ def test_check_fields_required_after_plan_event_null_value(
     ]
 
 
+def _insert_timetable_rows(dataset_path, rows):
+    """insert plan-timetable entities, numbering them in the order given"""
+    with spatialite.connect(dataset_path) as con:
+        for entity, (reference, organisation_entity, end_date, fields) in enumerate(
+            rows, start=1
+        ):
+            con.execute(
+                "INSERT INTO entity"
+                " (entity, reference, organisation_entity, end_date, json)"
+                " VALUES (?, ?, ?, ?, ?)",
+                (
+                    entity,
+                    reference,
+                    organisation_entity,
+                    end_date,
+                    json.dumps({"plan": "plan-1", **fields}),
+                ),
+            )
+
+
+def _timetable_fields(event_date=None, actual_date=None, plan_event="adopted"):
+    """build an entity's json fields, leaving out any date which isn't given"""
+    fields = {"plan-event": plan_event}
+    if event_date is not None:
+        fields["event-date"] = event_date
+    if actual_date is not None:
+        fields["actual-date"] = actual_date
+    return fields
+
+
+def test_check_overdue_plan_events(dataset_path):
+    """only rows in scope with no actual-date past the grace period are flagged"""
+    _insert_timetable_rows(
+        dataset_path,
+        [
+            # event-date has passed the grace period, should be flagged
+            ("overdue", "1", None, _timetable_fields("2026-06-01")),
+            # an explicit blank actual-date is treated the same as no actual-date
+            ("blank", "1", None, _timetable_fields("2026-06-01", "")),
+            # actual-date provided, should not be flagged
+            ("updated", "1", None, _timetable_fields("2026-06-01", "2026-06-02")),
+            # event-date in the future, should not be flagged
+            ("future", "1", None, _timetable_fields("2026-12-01")),
+            # no event-date, nothing to be overdue against
+            ("undated", "1", None, _timetable_fields()),
+            # event-date before the earliest date, should not be flagged
+            ("too-early", "1", None, _timetable_fields("2026-03-01")),
+            # first day in range, should be flagged
+            ("earliest", "1", None, _timetable_fields("2026-03-02")),
+            # a plan event which is not being checked, should not be flagged
+            (
+                "other-event",
+                "1",
+                None,
+                _timetable_fields("2026-06-01", plan_event="withdrawn"),
+            ),
+            # removed from the timetable, should not be flagged
+            ("ended", "1", "2026-07-01", _timetable_fields("2026-06-01")),
+        ],
+    )
+
+    with spatialite.connect(dataset_path) as con:
+        passed, message, details = check_overdue_plan_events(
+            conn=con,
+            plan_events=["adopted"],
+            earliest_event_date="2026-03-02",
+            today="2026-11-06",
+        )
+
+    assert not passed, message
+    assert details["field"] == "actual-date"
+    assert details["actual"] == 3
+    assert [failure["reference"] for failure in details["failures"]] == [
+        "blank",
+        "earliest",
+        "overdue",
+    ]
+    assert details["failures"][2] == {
+        "organisation_entity": "1",
+        "reference": "overdue",
+        "plan": "plan-1",
+        "plan-event": "adopted",
+        "event-date": "2026-06-01",
+    }
+
+
+@pytest.mark.parametrize(
+    "event_date,grace_days,is_overdue",
+    [
+        ("2026-10-29", 7, True),
+        # exactly on the grace period, the LPA still has until the end of the day
+        ("2026-10-30", 7, False),
+        ("2026-11-05", 7, False),
+        ("2026-11-05", 0, True),
+        ("2026-11-06", 0, False),
+    ],
+)
+def test_check_overdue_plan_events_grace_period(
+    dataset_path, event_date, grace_days, is_overdue
+):
+    _insert_timetable_rows(
+        dataset_path, [("event", "1", None, _timetable_fields(event_date))]
+    )
+
+    with spatialite.connect(dataset_path) as con:
+        passed, _, details = check_overdue_plan_events(
+            conn=con,
+            plan_events=["adopted"],
+            earliest_event_date="2026-03-02",
+            grace_days=grace_days,
+            today="2026-11-06",
+        )
+
+    assert passed is not is_overdue
+    assert details["actual"] == int(is_overdue)
+
+
+def test_check_overdue_plan_events_joint_plan(dataset_path):
+    """each authority must update its own row, even if another already has"""
+    _insert_timetable_rows(
+        dataset_path,
+        [
+            ("joint", "1", None, _timetable_fields("2026-06-01", "2026-06-01")),
+            ("joint", "2", None, _timetable_fields("2026-06-01")),
+            ("joint", "3", None, _timetable_fields("2026-06-01")),
+        ],
+    )
+
+    with spatialite.connect(dataset_path) as con:
+        _, _, details = check_overdue_plan_events(
+            conn=con,
+            plan_events=["adopted"],
+            earliest_event_date="2026-03-02",
+            today="2026-11-06",
+        )
+
+    assert [failure["organisation_entity"] for failure in details["failures"]] == [
+        "2",
+        "3",
+    ]
+
+
+def test_check_overdue_plan_events_passes_with_no_overdue_rows(dataset_path):
+    _insert_timetable_rows(
+        dataset_path,
+        [("updated", "1", None, _timetable_fields("2026-06-01", "2026-06-02"))],
+    )
+
+    with spatialite.connect(dataset_path) as con:
+        passed, _, details = check_overdue_plan_events(
+            conn=con,
+            plan_events=["adopted"],
+            earliest_event_date="2026-03-02",
+            today="2026-11-06",
+        )
+
+    assert passed
+    assert details["failures"] == []
+
+
+def test_check_overdue_plan_events_requires_plan_events(dataset_path):
+    with spatialite.connect(dataset_path) as con:
+        with pytest.raises(ValueError):
+            check_overdue_plan_events(
+                conn=con, plan_events=[], earliest_event_date="2026-03-02"
+            )
+
+
+def test_check_overdue_plan_events_rejects_empty_string(dataset_path):
+    """an empty string must raise, not become a plan event which matches nothing"""
+    with spatialite.connect(dataset_path) as con:
+        with pytest.raises(ValueError):
+            check_overdue_plan_events(
+                conn=con, plan_events="", earliest_event_date="2026-03-02"
+            )
+
+
+def test_check_overdue_plan_events_single_string(dataset_path):
+    """a single plan event given as a string is checked, not split into characters"""
+    _insert_timetable_rows(
+        dataset_path, [("overdue", "1", None, _timetable_fields("2026-06-01"))]
+    )
+
+    with spatialite.connect(dataset_path) as con:
+        passed, _, details = check_overdue_plan_events(
+            conn=con,
+            plan_events="adopted",
+            earliest_event_date="2026-03-02",
+            today="2026-11-06",
+        )
+
+    assert not passed
+    assert details["actual"] == 1
+
+
 def test_name_is_a_code_check(dataset_path):
     entities = [
         # bare codes, should be flagged
@@ -1605,3 +1933,519 @@ def test_duplicate_geometry_check_aggregates_failures_per_organisation(dataset_p
     assert len(details["complete_matches"]) == 1
     assert len(details["single_matches"]) == 2
     assert len(details["any_matches"]) == 3
+
+
+@pytest.fixture  # this is the lb database note that both end_dates are populated
+def listed_building_outline_path(tmp_path):
+    """a minimal built listed-building-outline sqlite, standing in for the Historic England
+    dataset fetched during assemble"""
+    listed_building_path = tmp_path / "listed-building-outline-ed.sqlite3"
+    with spatialite.connect(listed_building_path) as con:
+        con.execute(
+            """
+            CREATE TABLE entity (
+                entity INTEGER PRIMARY KEY,
+                name TEXT,
+                reference TEXT,
+                end_date TEXT,
+                json JSON
+            );
+        """
+        )
+        con.executemany(
+            "INSERT INTO entity (entity, name, reference, end_date, json) VALUES (?, ?, ?, ?, ?)",
+            [
+                (
+                    900001,
+                    "33, 37 AND 39, BAYFORD GREEN",
+                    "A4",
+                    "2020-01-01",
+                    json.dumps({"listed-building": "A4"}),
+                ),
+                (
+                    900002,
+                    "NORTH LODGE",
+                    "A5",
+                    "2020-01-01",
+                    json.dumps({"listed-building": "A5"}),
+                ),
+            ],
+        )
+    return listed_building_path
+
+
+def _insert_end_date(con, entity, reference, name, end_date, json):
+    con.execute(
+        "INSERT INTO entity (entity, name, reference, end_date, json)"
+        " VALUES (?, ?, ?, ?, ?)",
+        (entity, name, reference, end_date, json),
+    )
+
+
+def test_lbos_have_no_ended_date_check_missing_artifact(dataset_path, tmp_path):
+    """a missing artifact must skip the check, never fail the build"""
+    with spatialite.connect(dataset_path) as con:
+        passed, message, details = lbos_have_no_ended_date_check(
+            conn=con,
+            listed_building_path=tmp_path / "does-not-exist.sqlite3",
+        )
+
+    assert passed
+    assert details["skipped"] is True
+    assert "check skipped" in message
+
+
+def test_lbos_have_no_ended_date_blank_end_date(  # this is the lbo database - this should fail on null (None) end_date
+    dataset_path, listed_building_outline_path
+):  # tmp_path):
+    with spatialite.connect(dataset_path) as con:
+        _insert_end_date(
+            con,
+            900001,
+            "33, 37 AND 39, BAYFORD GREEN",
+            "A4",
+            None,
+            json.dumps({"listed-building": "A4"}),
+        )
+        _insert_end_date(
+            con,
+            900002,
+            "NORTH LODGE",
+            "A5",
+            "2020-01-01",
+            json.dumps({"listed-building": "A5"}),
+        )
+
+    with spatialite.connect(dataset_path) as con:
+        passed, message, details = lbos_have_no_ended_date_check(
+            conn=con,
+            listed_building_path=listed_building_outline_path,  # tmp_path / "listed-building-outline-ed.sqlite3",# was end_date_check.sqlite3
+        )
+
+    assert not passed, message
+    assert (
+        len(details["failures"]) == 1
+    )  # [failure["name"] for failure in details["failures"]] == ["Trio"]
+    assert "1 listed building" in message
+
+
+RHE_INSERT_WITH_DATES = """INSERT INTO reporting_historic_endpoints
+    (organisation, pipeline, endpoint, resource, resource_end_date, endpoint_end_date,
+     endpoint_entry_date, resource_start_date)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)"""
+
+
+def test_fetch_latest_endpoint_resources_uses_the_newest_endpoint(fake_datasette):
+    """
+    An organisation fixing an old endpoint gives it a newer resource than its current
+    endpoint, which shouldn't make the organisation's data look up to date.
+    """
+    fake_datasette.execute(
+        "INSERT INTO organisation VALUES ('local-authority:MAN', 255)"
+    )
+    fake_datasette.executemany(
+        RHE_INSERT_WITH_DATES,
+        [
+            # last year's register, fixed recently
+            (
+                "local-authority:MAN",
+                "test-dataset",
+                "endpoint_2024",
+                "res_fix",
+                "",
+                "",
+                "2024-01-10T00:00:00Z",
+                "2026-11-01",
+            ),
+            # this year's register, not updated since it was added
+            (
+                "local-authority:MAN",
+                "test-dataset",
+                "endpoint_2025",
+                "res_2025",
+                "",
+                "",
+                "2025-01-10T00:00:00Z",
+                "2025-01-10",
+            ),
+        ],
+    )
+
+    result = fetch_latest_endpoint_resources_for_dataset("test-dataset")
+
+    assert result == {
+        255: {
+            "endpoint": "endpoint_2025",
+            "endpoint_entry_date": "2025-01-10T00:00:00Z",
+            "resource_start_date": "2025-01-10",
+        }
+    }
+
+
+def test_fetch_latest_endpoint_resources_ignores_ended_endpoints_and_empty_log_rows(
+    fake_datasette,
+):
+    fake_datasette.execute(
+        "INSERT INTO organisation VALUES ('local-authority:MAN', 255)"
+    )
+    fake_datasette.executemany(
+        RHE_INSERT_WITH_DATES,
+        [
+            (
+                "local-authority:MAN",
+                "test-dataset",
+                "endpoint_ended",
+                "res_a",
+                "",
+                "2026-06-01",
+                "2026-01-01T00:00:00Z",
+                "2026-05-01",
+            ),
+            (
+                "local-authority:MAN",
+                "test-dataset",
+                "endpoint_live",
+                "res_old",
+                "2026-04-01",
+                "",
+                "2024-01-01T00:00:00Z",
+                "2024-01-01",
+            ),
+            (
+                "local-authority:MAN",
+                "test-dataset",
+                "endpoint_live",
+                "res_new",
+                "",
+                "",
+                "2024-01-01T00:00:00Z",
+                "2026-04-01",
+            ),
+            # log row for a day the endpoint returned no resource
+            (
+                "local-authority:MAN",
+                "test-dataset",
+                "endpoint_live",
+                "",
+                "",
+                "",
+                "2024-01-01T00:00:00Z",
+                "2026-12-01",
+            ),
+        ],
+    )
+
+    result = fetch_latest_endpoint_resources_for_dataset("test-dataset")
+
+    assert result[255]["endpoint"] == "endpoint_live"
+    assert result[255]["resource_start_date"] == "2026-04-01"
+
+
+@pytest.mark.parametrize(
+    "resource_start_date,expected_pass,days_since_update",
+    [
+        ("2026-06-01", True, 189),
+        # exactly max_days old is still within the expected frequency
+        ("2025-12-07", True, 365),
+        ("2025-12-06", False, 366),
+    ],
+)
+def test_check_stale_data(
+    dataset_path, resource_start_date, expected_pass, days_since_update
+):
+    cache = {
+        255: {
+            "endpoint": "endpoint_a",
+            "endpoint_entry_date": "2024-01-01T00:00:00Z",
+            "resource_start_date": resource_start_date,
+        }
+    }
+
+    with spatialite.connect(dataset_path) as conn:
+        passed, message, details = check_stale_data(
+            conn,
+            organisation_entity=255,
+            today="2026-12-07",
+            latest_endpoint_resources_cache=cache,
+            update_frequencies_cache={},
+        )
+
+    assert passed is expected_pass
+    assert details["actual"] == days_since_update
+    assert details["expected"] == 365
+    assert message == (
+        f"test data was last updated {days_since_update} days ago, "
+        f"{'within' if expected_pass else 'more than'} the 365 days expected "
+        "(default, no frequency set on the consideration)"
+    )
+    if expected_pass:
+        assert details["failures"] == []
+    else:
+        assert details["failures"] == [
+            {
+                "organisation_entity": "255",
+                "endpoint": "endpoint_a",
+                "resource_start_date": resource_start_date,
+                "days_since_update": days_since_update,
+            }
+        ]
+
+
+def _consideration(stage, frequency):
+    return {"consideration": "test", "stage": stage, "frequency": frequency}
+
+
+@pytest.mark.parametrize(
+    "update_frequencies,expected_max_days,expected_frequency",
+    [
+        ({"test": _consideration("On the platform", "Monthly")}, 30, "Monthly"),
+        ({"test": _consideration("On the platform", "Annually")}, 365, "Annually"),
+        # the frequency is only used once the consideration is on the platform
+        ({"test": _consideration("Research", "Monthly")}, 365, None),
+        # no fixed frequency
+        ({"test": _consideration("On the platform", "Ad hoc")}, 365, None),
+        ({"test": _consideration("On the platform", "")}, 365, None),
+        # dataset isn't under any consideration
+        ({"other-dataset": _consideration("On the platform", "Monthly")}, 365, None),
+    ],
+)
+def test_check_stale_data_uses_the_consideration_frequency(
+    dataset_path, update_frequencies, expected_max_days, expected_frequency
+):
+    # the dataset name comes from the sqlite file name, test.sqlite3
+    cache = {
+        255: {
+            "endpoint": "endpoint_a",
+            "endpoint_entry_date": "2026-01-01T00:00:00Z",
+            "resource_start_date": "2026-10-01",
+        }
+    }
+
+    with spatialite.connect(dataset_path) as conn:
+        passed, message, details = check_stale_data(
+            conn,
+            organisation_entity=255,
+            today="2026-12-07",
+            latest_endpoint_resources_cache=cache,
+            update_frequencies_cache=update_frequencies,
+        )
+
+    # the data is 67 days old
+    assert passed is (67 <= expected_max_days)
+    assert details["expected"] == expected_max_days
+    assert details["frequency"] == expected_frequency
+    assert message.startswith("test data was last updated 67 days ago, ")
+    assert message.endswith(
+        f"the {expected_max_days} days expected "
+        f"({expected_frequency or 'default, no frequency set on the consideration'})"
+    )
+
+
+def test_fetch_dataset_update_frequencies(mocker):
+    considerations = pd.DataFrame(
+        {
+            "slug": ["brownfield-land", "old-page", "aerodromes"],
+            "stage": ["On the platform", "Archived", "On the platform"],
+            "frequency_of_updates": ["Annually", "", "Monthly"],
+            "datasets": [
+                "brownfield-land;brownfield-site",
+                "safeguarded-aerodrome",
+                "safeguarded-aerodrome",
+            ],
+        }
+    )
+    mocker.patch("pandas.read_csv", return_value=considerations)
+
+    result = fetch_dataset_update_frequencies()
+
+    assert result["brownfield-land"] == {
+        "consideration": "brownfield-land",
+        "stage": "On the platform",
+        "frequency": "Annually",
+    }
+    assert result["brownfield-site"]["frequency"] == "Annually"
+    # a dataset under more than one consideration uses the one on the platform
+    assert result["safeguarded-aerodrome"]["consideration"] == "aerodromes"
+
+
+def test_check_stale_data_passes_without_an_active_endpoint(dataset_path, mocker):
+    """Data can only be stale if the organisation can update it."""
+    mock_read_csv = mocker.patch("pandas.read_csv")
+
+    with spatialite.connect(dataset_path) as conn:
+        passed, message, details = check_stale_data(
+            conn,
+            organisation_entity=255,
+            today="2026-12-07",
+            latest_endpoint_resources_cache={},
+            update_frequencies_cache={},
+        )
+
+    mock_read_csv.assert_not_called()
+    assert passed
+    assert message == "there is no active endpoint to check"
+    assert details["failures"] == []
+
+
+def test_check_stale_data_without_cache_queries_the_organisation(
+    dataset_path, fake_datasette
+):
+    # the dataset name comes from the sqlite file name, test.sqlite3
+    fake_datasette.executemany(
+        "INSERT INTO organisation VALUES (?, ?)",
+        [("local-authority:MAN", 255), ("local-authority:LBH", 192)],
+    )
+    fake_datasette.executemany(
+        RHE_INSERT_WITH_DATES,
+        [
+            (
+                "local-authority:MAN",
+                "test",
+                "endpoint_man",
+                "res_man",
+                "",
+                "",
+                "2020-01-01T00:00:00Z",
+                "2020-01-01",
+            ),
+            (
+                "local-authority:LBH",
+                "test",
+                "endpoint_lbh",
+                "res_lbh",
+                "",
+                "",
+                "2026-11-01T00:00:00Z",
+                "2026-11-01",
+            ),
+        ],
+    )
+
+    with spatialite.connect(dataset_path) as conn:
+        passed, _, details = check_stale_data(
+            conn,
+            organisation_entity=255,
+            today="2026-12-07",
+            update_frequencies_cache={},
+        )
+
+    assert not passed
+    assert details["endpoint"] == "endpoint_man"
+
+
+def test_fetch_latest_endpoint_resources_skips_an_endpoint_that_never_returned_data(
+    fake_datasette,
+):
+    """
+    e.g. Manchester: the 2025 endpoint stopped returning data (so its resource was
+    ended) and the newest endpoint has errored since it was added. The data last
+    changed with the 2025 endpoint's latest resource.
+    """
+    fake_datasette.execute(
+        "INSERT INTO organisation VALUES ('local-authority:MAN', 255)"
+    )
+    fake_datasette.executemany(
+        RHE_INSERT_WITH_DATES,
+        [
+            (
+                "local-authority:MAN",
+                "test-dataset",
+                "endpoint_2025",
+                "res_jan",
+                "2025-01-28",
+                "",
+                "2025-02-05T00:00:00Z",
+                "2025-01-24",
+            ),
+            (
+                "local-authority:MAN",
+                "test-dataset",
+                "endpoint_2025",
+                "res_last",
+                "2025-03-06",
+                "",
+                "2025-02-05T00:00:00Z",
+                "2025-01-29",
+            ),
+            (
+                "local-authority:MAN",
+                "test-dataset",
+                "endpoint_2025",
+                "",
+                "",
+                "",
+                "2025-02-05T00:00:00Z",
+                None,
+            ),
+            (
+                "local-authority:MAN",
+                "test-dataset",
+                "endpoint_2026",
+                "",
+                "",
+                "",
+                "2026-11-30T00:00:00Z",
+                None,
+            ),
+        ],
+    )
+
+    result = fetch_latest_endpoint_resources_for_dataset("test-dataset")
+
+    assert result[255]["endpoint"] == "endpoint_2025"
+    assert result[255]["resource_start_date"] == "2025-01-29"
+
+    with spatialite.connect(":memory:") as conn:
+        passed, _, details = check_stale_data(
+            conn,
+            organisation_entity=255,
+            today="2026-12-07",
+            latest_endpoint_resources_cache=result,
+            update_frequencies_cache={},
+        )
+
+    assert not passed
+    assert details["actual"] == 677
+
+
+def test_fetch_latest_endpoint_resources_uses_an_erroring_newest_endpoint(
+    fake_datasette,
+):
+    """
+    The newest endpoint has returned data before but is now erroring, so its resource
+    has ended. Its last resource is still used rather than an older endpoint's
+    current resource.
+    """
+    fake_datasette.execute(
+        "INSERT INTO organisation VALUES ('local-authority:BUC', 330)"
+    )
+    fake_datasette.executemany(
+        RHE_INSERT_WITH_DATES,
+        [
+            (
+                "local-authority:BUC",
+                "test-dataset",
+                "endpoint_old",
+                "res_old",
+                "",
+                "",
+                "2020-01-01T00:00:00Z",
+                "2026-11-01",
+            ),
+            (
+                "local-authority:BUC",
+                "test-dataset",
+                "endpoint_new",
+                "res_new",
+                "2025-06-01",
+                "",
+                "2024-01-01T00:00:00Z",
+                "2024-01-01",
+            ),
+        ],
+    )
+
+    result = fetch_latest_endpoint_resources_for_dataset("test-dataset")
+
+    assert result[330]["endpoint"] == "endpoint_new"
+    assert result[330]["resource_start_date"] == "2024-01-01"

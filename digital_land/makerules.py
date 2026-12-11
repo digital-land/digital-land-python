@@ -8,8 +8,7 @@
 
 from enum import Enum
 
-from digital_land import __version__
-from digital_land.utils.hash_utils import hash_directory
+from digital_land.utils.transform_keys import transform_keys
 from digital_land.utils.dataset_resource_utils import resource_needs_processing
 
 
@@ -82,15 +81,7 @@ def pipeline_makerules(
     dataset_resource = collection.dataset_resource_map()
 
     if dataset_resource_dir is not None:
-        current_code_version = __version__
-        try:
-            current_config_hash = hash_directory(pipeline_dir)
-        except Exception:
-            current_config_hash = ""
-        try:
-            current_specification_hash = hash_directory(specification_dir)
-        except Exception:
-            current_specification_hash = ""
+        keys = transform_keys(pipeline_dir, specification_dir)
 
         dataset_resource = {
             dataset: {
@@ -100,9 +91,9 @@ def pipeline_makerules(
                     dataset_resource_dir,
                     dataset,
                     resource,
-                    current_code_version,
-                    current_config_hash,
-                    current_specification_hash,
+                    keys.code_version,
+                    keys.config_hash,
+                    keys.specification_hash,
                 )
             }
             for dataset, resources in dataset_resource.items()

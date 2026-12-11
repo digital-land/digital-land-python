@@ -1,6 +1,7 @@
 from datetime import datetime, date
 from .phase import Phase
 from calendar import monthrange
+from decimal import Decimal
 from digital_land.datatype.point import PointDataType
 from digital_land.datatype.factory import datatype_factory
 import shapely.wkt
@@ -132,6 +133,27 @@ MANDATORY_FIELDS_DICT = {
 
 FAR_FUTURE_YEARS_AHEAD = 50
 
+HECTARE_LIMITS = {
+    "minimum": Decimal("0.001"),
+    "soft_minimum": Decimal("0.01"),
+    "soft_maximum": Decimal("100"),
+    "maximum": Decimal("1000"),
+}
+
+FIELD_DECIMAL_LIMITS = {
+    ("brownfield-land", "hectares"): HECTARE_LIMITS,
+    ("brownfield-land", "Hectares"): HECTARE_LIMITS,
+}
+
+# (min field, max field) pairs where the max value must not be less than the min value
+# brownfield-land lists both its column names and the fields they are migrated to
+FIELD_MIN_MAX_PAIRS = {
+    "brownfield-land": [
+        ("NetDwellingsRangeFrom", "NetDwellingsRangeTo"),
+        ("minimum-net-dwellings", "maximum-net-dwellings"),
+    ],
+}
+
 
 class HarmonisePhase(Phase):
     def __init__(
@@ -162,6 +184,10 @@ class HarmonisePhase(Phase):
         """
         return "arcgis" if "arcgis" in self.endpoint_plugins else ""
 
+    def decimal_limits(self, fieldname):
+        """Range limits to check a decimal field against, or {} for the datatype defaults."""
+        return FIELD_DECIMAL_LIMITS.get((self.dataset, fieldname), {})
+
     def harmonise_field(self, fieldname, value):
         if not value:
             return ""
@@ -177,6 +203,11 @@ class HarmonisePhase(Phase):
                 far_past_date=far_past_date,
                 far_future_date=far_future_date,
                 plugin=self.date_plugin(),
+            )
+        elif datatype_name == "decimal":
+            datatype = datatype_factory(
+                datatype_name=datatype_name,
+                **self.decimal_limits(fieldname),
             )
         # for datetimes add default far past and far future issue types
         else:
@@ -314,6 +345,20 @@ class HarmonisePhase(Phase):
                             "",
                             f"{field} missing",
                         )
+
+            # check max values are not less than min values
+            # only when both are given - invalid values have already been blanked
+            for min_field, max_field in FIELD_MIN_MAX_PAIRS.get(self.dataset, []):
+                min_value = o.get(min_field, "")
+                max_value = o.get(max_field, "")
+                if min_value and max_value and int(max_value) < int(min_value):
+                    self.issues.log_issue(
+                        max_field,
+                        "max less than min",
+                        max_value,
+                        f"{max_field} ({max_value}) must not be less than "
+                        f"{min_field} ({min_value})",
+                    )
 
             # migrate wikipedia URLs to a reference compatible with dbpedia CURIEs with a wikipedia-en prefix
             if row.get("wikipedia", "").startswith("http"):

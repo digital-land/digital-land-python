@@ -8,7 +8,7 @@ import urllib
 import os
 import time
 from collections import defaultdict
-from datetime import datetime
+from datetime import datetime, timedelta
 
 
 # # TODO is there a way to represent this in a generalised count or not
@@ -141,14 +141,19 @@ DATASETTE_PAGE_SIZE = 1000
 
 def _fetch_resources_for_dataset(dataset_name, active_only):
     if active_only:
-        # one active resource per endpoint, ignoring log rows for days the endpoint returned no resource
+        # every active resource on a live endpoint, ignoring log rows for days the endpoint
+        # returned no resource. grouped by resource rather than endpoint, as an endpoint can
+        # have more than one resource without an end date and grouping by endpoint would
+        # keep an arbitrary one. resources on end-dated endpoints aren't active, even if the
+        # resource itself was never given an end date
         sql = f"""select o.entity as organisation_entity, rhe.resource
                   from reporting_historic_endpoints rhe
                   join organisation o on rhe.organisation=o.organisation
                   where pipeline == '{dataset_name}' and rhe.resource != ""
                   and (resource_end_date == "" or resource_end_date is null)
-                  group by o.entity, rhe.endpoint
-                  order by o.entity, rhe.endpoint"""
+                  and (endpoint_end_date == "" or endpoint_end_date is null)
+                  group by o.entity, rhe.resource
+                  order by o.entity, rhe.resource"""
     else:
         # every resource each organisation has ever supplied, including ended ones
         sql = f"""select o.entity as organisation_entity, rhe.resource
@@ -158,17 +163,7 @@ def _fetch_resources_for_dataset(dataset_name, active_only):
                   group by o.entity, rhe.resource
                   order by o.entity, rhe.resource"""
 
-    pages = []
-    offset = 0
-    while True:
-        page = _read_datasette_csv(
-            f"{sql} limit {DATASETTE_PAGE_SIZE} offset {offset}", dataset_name
-        )
-        pages.append(page)
-        if len(page) < DATASETTE_PAGE_SIZE:
-            break
-        offset += DATASETTE_PAGE_SIZE
-    df = pd.concat(pages, ignore_index=True)
+    df = _read_datasette_csv_paged(sql, dataset_name)
 
     logging.warning(
         f"[expectations] Fetched {len(df)} {'active' if active_only else 'historic'} resources for '{dataset_name}' from datasette"
@@ -198,6 +193,21 @@ def _read_datasette_csv(sql, dataset_name):
     )
 
 
+def _read_datasette_csv_paged(sql, dataset_name):
+    # sql must have a stable order by, so pages don't overlap or skip rows
+    pages = []
+    offset = 0
+    while True:
+        page = _read_datasette_csv(
+            f"{sql} limit {DATASETTE_PAGE_SIZE} offset {offset}", dataset_name
+        )
+        pages.append(page)
+        if len(page) < DATASETTE_PAGE_SIZE:
+            break
+        offset += DATASETTE_PAGE_SIZE
+    return pd.concat(pages, ignore_index=True)
+
+
 # Previously named count_deleted_entities() function
 def fetch_active_resources_for_dataset(dataset_name):
     return _fetch_resources_for_dataset(dataset_name, active_only=True)
@@ -207,12 +217,156 @@ def fetch_all_resources_for_dataset(dataset_name):
     return _fetch_resources_for_dataset(dataset_name, active_only=False)
 
 
+def _blank_if_missing(value):
+    # empty csv cells are read in as NaN
+    return "" if pd.isna(value) else str(value)
+
+
+def _fetch_latest_endpoint_resources(dataset_name, organisation_entity=None):
+    """
+    For each organisation, the latest resource on its most recently added active endpoint
+    that has ever returned a resource.
+
+    Only the newest endpoint is used, so an organisation fixing an old endpoint (e.g. a
+    previous year's brownfield-land register) doesn't make its data look up to date.
+    Resources which have since ended still count, as an endpoint that is now erroring
+    last changed on the date of its latest resource. An endpoint that has never returned
+    a resource is skipped, as it can't have updated the data.
+
+    returns: {organisation_entity: {"endpoint", "endpoint_entry_date", "resource_start_date"}}
+    """
+    organisation_filter = (
+        f"and o.entity = '{organisation_entity}'"
+        if organisation_entity is not None
+        else ""
+    )
+    sql = f"""select o.entity as organisation_entity, rhe.endpoint,
+                     max(rhe.endpoint_entry_date) as endpoint_entry_date,
+                     max(rhe.resource_start_date) as resource_start_date
+              from reporting_historic_endpoints rhe
+              join organisation o on rhe.organisation=o.organisation
+              where pipeline == '{dataset_name}' and rhe.resource != ""
+              and (endpoint_end_date == "" or endpoint_end_date is null)
+              {organisation_filter}
+              group by o.entity, rhe.endpoint
+              order by o.entity, rhe.endpoint"""
+
+    df = _read_datasette_csv_paged(sql, dataset_name)
+
+    latest = {}
+    for row in df.itertuples(index=False):
+        endpoint = {
+            "endpoint": row.endpoint,
+            "endpoint_entry_date": _blank_if_missing(row.endpoint_entry_date),
+            "resource_start_date": _blank_if_missing(row.resource_start_date),
+        }
+        current = latest.get(row.organisation_entity)
+        # dates are ISO strings so compare as text, the endpoint's own resource date
+        # only breaks a tie between endpoints added on the same day
+        if current is None or (
+            endpoint["endpoint_entry_date"],
+            endpoint["resource_start_date"],
+        ) > (current["endpoint_entry_date"], current["resource_start_date"]):
+            latest[row.organisation_entity] = endpoint
+
+    logging.warning(
+        f"[expectations] Fetched latest endpoint resources for {len(latest)} organisations for '{dataset_name}' from datasette"
+    )
+    return latest
+
+
+def fetch_latest_endpoint_resources_for_dataset(dataset_name):
+    return _fetch_latest_endpoint_resources(dataset_name)
+
+
+# the planning considerations are the source of truth for how often a dataset should be updated
+PLANNING_CONSIDERATIONS_URL = (
+    "https://design.planning.data.gov.uk/consideration/planning-considerations.csv"
+)
+
+FREQUENCY_IN_DAYS = {
+    "Daily": 1,
+    "Weekly": 7,
+    "Fortnightly": 14,
+    "Every 6 weeks": 42,
+    "Monthly": 30,
+    "Quarterly": 90,
+    "Every 6 months": 182,
+    "Annually": 365,
+    "Every 2 years": 730,
+}
+
+# used when a dataset's consideration isn't on the platform yet, or has no fixed
+# frequency (e.g. Ad hoc or Unknown)
+DEFAULT_MAX_DAYS = 365
+
+
+def fetch_dataset_update_frequencies():
+    """
+    Reads each dataset's expected update frequency from the planning considerations.
+
+    returns: {dataset: {"consideration", "stage", "frequency"}}
+    """
+    max_retries = 10
+    for attempt in range(max_retries):
+        try:
+            considerations = pd.read_csv(
+                PLANNING_CONSIDERATIONS_URL, dtype=str, keep_default_na=False
+            )
+            break
+        except (urllib.error.HTTPError, urllib.error.URLError) as e:
+            logging.warning(
+                f"Error fetching the planning considerations, "
+                f"attempt {attempt + 1}/{max_retries}: {e}. Retrying in 60s..."
+            )
+            time.sleep(60)
+    else:
+        raise Exception("Failed to fetch the planning considerations")
+
+    frequencies = {}
+    for row in considerations.itertuples(index=False):
+        for dataset in filter(None, (d.strip() for d in row.datasets.split(";"))):
+            # a dataset under more than one consideration uses the one on the platform
+            if (
+                dataset not in frequencies
+                or frequencies[dataset]["stage"] != "On the platform"
+            ):
+                frequencies[dataset] = {
+                    "consideration": row.slug,
+                    "stage": row.stage,
+                    "frequency": row.frequency_of_updates,
+                }
+    return frequencies
+
+
+def _max_days_for_dataset(dataset, update_frequencies):
+    """
+    How many days old a dataset's data can be: its consideration's frequency of updates
+    once the consideration is on the platform, otherwise DEFAULT_MAX_DAYS.
+    """
+    consideration = update_frequencies.get(dataset)
+    if (
+        consideration
+        and consideration["stage"] == "On the platform"
+        and consideration["frequency"] in FREQUENCY_IN_DAYS
+    ):
+        return FREQUENCY_IN_DAYS[consideration["frequency"]], consideration["frequency"]
+    return DEFAULT_MAX_DAYS, None
+
+
 def _fetch_organisation_resources(db_name, organisation_entity, active_only):
-    end_date_filter = 'and resource_end_date == ""' if active_only else ""
+    # active resources match _fetch_resources_for_dataset: a resource, not ended, on a live endpoint
+    end_date_filter = (
+        """and rhe.resource != ""
+           and (resource_end_date == "" or resource_end_date is null)
+           and (endpoint_end_date == "" or endpoint_end_date is null)"""
+        if active_only
+        else ""
+    )
     params = urllib.parse.urlencode(
         {
             "sql": f"""select * from reporting_historic_endpoints rhe join organisation o on rhe.organisation=o.organisation
-                        where pipeline == '{db_name}' and o.entity='{organisation_entity}' {end_date_filter} group by {'endpoint' if active_only else 'resource'}""",
+                        where pipeline == '{db_name}' and o.entity='{organisation_entity}' {end_date_filter} group by resource""",
             "_size": "max",
         }
     )
@@ -260,6 +414,22 @@ def count_deleted_entities(
             db_name, organisation_entity, active_only=True
         )
 
+    # with no active resource every entity the organisation has ever supplied would
+    # be reported as deleted, when the cause is a failing or retired endpoint (already
+    # reported elsewhere, e.g. log tasks), so skip the check rather than flag them all
+    if not resource_list:
+        details = {
+            "failures": [],
+            "actual": 0,
+            "expected": expected,
+            "entities": [],
+        }
+        return (
+            True,
+            "no active resources for organisation, deleted entities not assessed",
+            details,
+        )
+
     if all_resources_cache is not None:
         all_resource_list = all_resources_cache.get(organisation_entity, [])
     else:
@@ -303,6 +473,93 @@ def count_deleted_entities(
         "actual": actual,
         "expected": expected,
         "entities": entities,
+    }
+
+    return result, message, details
+
+
+def check_stale_data(
+    conn,
+    organisation_entity: int,
+    today: str = None,
+    latest_endpoint_resources_cache: dict = None,
+    update_frequencies_cache: dict = None,
+):
+    """
+    Checks the organisation has updated its data within the dataset's expected update
+    frequency, using the start date of the latest resource on its most recently added
+    active endpoint that has ever returned a resource (see _fetch_latest_endpoint_resources).
+
+    The frequency comes from the dataset's planning consideration once it is on the
+    platform, otherwise DEFAULT_MAX_DAYS is used (see _max_days_for_dataset).
+
+    An organisation without an active endpoint passes, as data can only be stale if
+    the organisation can update it, missing endpoints are flagged elsewhere.
+
+    args:
+        conn: connection to the dataset being checked, created by the checkpoint class
+        organisation_entity: the organisation being checked
+        today: date to compare against as YYYY-MM-DD, defaults to the current date
+        latest_endpoint_resources_cache: output of
+            fetch_latest_endpoint_resources_for_dataset, passed in by the checkpoint
+            so datasette is queried once per dataset rather than once per organisation
+        update_frequencies_cache: output of fetch_dataset_update_frequencies, passed
+            in by the checkpoint so the considerations are fetched once per dataset
+    """
+    db_path = conn.execute("PRAGMA database_list").fetchall()[0][2]
+    db_name = os.path.splitext(os.path.basename(db_path))[0]
+
+    if update_frequencies_cache is None:
+        update_frequencies_cache = fetch_dataset_update_frequencies()
+    max_days, frequency = _max_days_for_dataset(db_name, update_frequencies_cache)
+
+    if latest_endpoint_resources_cache is not None:
+        latest = latest_endpoint_resources_cache.get(organisation_entity)
+    else:
+        latest = _fetch_latest_endpoint_resources(db_name, organisation_entity).get(
+            organisation_entity
+        )
+
+    if not latest or not latest["resource_start_date"]:
+        details = {
+            "failures": [],
+            "actual": None,
+            "expected": max_days,
+            "frequency": frequency,
+        }
+        return True, "there is no active endpoint to check", details
+
+    today = today or datetime.now().strftime("%Y-%m-%d")
+    days_since_update = (
+        datetime.strptime(today, "%Y-%m-%d")
+        - datetime.strptime(latest["resource_start_date"][:10], "%Y-%m-%d")
+    ).days
+
+    result = days_since_update <= max_days
+    failures = (
+        []
+        if result
+        else [
+            {
+                "organisation_entity": str(organisation_entity),
+                "endpoint": latest["endpoint"],
+                "resource_start_date": latest["resource_start_date"],
+                "days_since_update": days_since_update,
+            }
+        ]
+    )
+    message = (
+        f"{db_name} data was last updated {days_since_update} days ago, "
+        f"{'within' if result else 'more than'} the {max_days} days expected "
+        f"({frequency or 'default, no frequency set on the consideration'})"
+    )
+    details = {
+        "failures": failures,
+        "actual": days_since_update,
+        "expected": max_days,
+        "frequency": frequency,
+        "endpoint": latest["endpoint"],
+        "resource_start_date": latest["resource_start_date"],
     }
 
     return result, message, details
@@ -933,6 +1190,185 @@ def check_fields_required_after_plan_event(
         "fields": fields,
         "plan_event": plan_event,
         "plans_past_event": len(rows),
+    }
+
+    return result, message, details
+
+
+def check_overdue_plan_events(
+    conn,
+    plan_events: list,
+    earliest_event_date: str,
+    grace_days: int = 7,
+    today: str = None,
+):
+    """
+    Checks plan-timetable rows have an actual-date once their event-date has passed.
+
+    A blank actual-date is expected while an event is in the future, so a row is only
+    flagged once its event-date is more than grace_days old. This runs against the
+    assembled dataset so a row becomes overdue without its resource having to change.
+
+    Each organisation's row is checked separately, including for joint plans, as each
+    authority provides its own endpoint and is responsible for keeping it up to date.
+
+    args:
+        conn: connection to the dataset being checked, created by the checkpoint class
+        plan_events: the plan-events which must be given an actual-date
+        earliest_event_date: ignore rows with an event-date before this, as YYYY-MM-DD
+        grace_days: how many days after the event-date to allow for an update
+        today: date to compare against as YYYY-MM-DD, defaults to the current date
+    """
+    if not plan_events:
+        raise ValueError("At least one plan event must be provided to check")
+
+    # a single string in config would otherwise iterate as characters and match
+    # nothing, so treat it as one plan event
+    if isinstance(plan_events, str):
+        plan_events = [plan_events]
+
+    today = today or datetime.now().strftime("%Y-%m-%d")
+    overdue_before = (
+        datetime.strptime(today, "%Y-%m-%d") - timedelta(days=grace_days)
+    ).strftime("%Y-%m-%d")
+
+    placeholders = ", ".join("?" for _ in plan_events)
+    query = f"""
+        select
+            organisation_entity,
+            reference,
+            json_extract(json, '$.plan') as plan,
+            json_extract(json, '$."plan-event"') as plan_event,
+            json_extract(json, '$."event-date"') as event_date
+        from entity
+        where coalesce(end_date, '') = ''
+            and coalesce(json_extract(json, '$."actual-date"'), '') = ''
+            and json_extract(json, '$."plan-event"') in ({placeholders})
+            and json_extract(json, '$."event-date"') >= ?
+            and json_extract(json, '$."event-date"') < ?
+        order by reference, organisation_entity
+    """
+    rows = conn.execute(query, (*plan_events, earliest_event_date, overdue_before))
+
+    failures = [
+        {
+            "organisation_entity": organisation_entity,
+            "reference": reference,
+            "plan": plan,
+            "plan-event": plan_event,
+            "event-date": event_date,
+        }
+        for organisation_entity, reference, plan, plan_event, event_date in rows
+    ]
+
+    result = len(failures) == 0
+    message = (
+        f"{len(failures)} plan events have no actual-date "
+        f"more than {grace_days} days after their event-date"
+    )
+    details = {
+        "failures": failures,
+        "field": "actual-date",
+        "actual": len(failures),
+        "expected": 0,
+        "overdue_before": overdue_before,
+    }
+
+    return result, message, details
+
+
+def lbos_have_no_ended_date_check(conn, listed_building_path, placeholders=None):
+    """
+    Checks for listed-building-outline entities that are open (blank end-date) but link to a listed building that has an end-date
+
+    args:
+        conn: connection to the dataset being checked, created by the checkpoint class
+        listed_building_path: path to a local copy of the built listed-building sqlite,
+            fetched as a published artifact during assemble
+        placeholders: list of placeholder strings; falls back to
+            DEFAULT_PLACEHOLDER_NAMES when absent or empty, so a parameters cell
+            carrying only the path still works
+    """
+    # if not placeholders:
+    #    placeholders = DEFAULT_PLACEHOLDER_NAMES
+    # a single string in config would otherwise iterate as characters and match any
+    # one-character name, so treat it as one placeholder
+    # if isinstance(placeholders, str):
+    #    placeholders = [placeholders]
+
+    # placeholder_set = {_normalise_name(placeholder) for placeholder in placeholders}
+
+    # a missing artifact must never fail the build, the check just can't run
+    if not listed_building_path or not os.path.isfile(listed_building_path):
+        message = (
+            f"listed-building not available at '{listed_building_path}', check skipped"
+        )
+        logging.warning(message)
+        return True, message, {"skipped": True, "failures": []}
+
+    # listed-building is not a core entity column, so it lives in the json blob.
+    query = """
+        select
+            e.entity,
+            e.reference,
+            e.name,
+            e.organisation_entity,
+            lb.name as listed_building_name,
+            e.end_date as lbo_end_date,
+            lb.end_date as lb_end_date
+        from entity e
+        inner join listed_building_check.entity lb
+            on lb.reference = json_extract(e.json, '$."listed-building"')
+        where e.reference is not null
+            and (e.end_date is null or e.end_date = '')
+            and (lb.end_date is not null and lb.end_date !='')
+    """
+
+    conn.execute(
+        "ATTACH DATABASE ? AS listed_building_check", (str(listed_building_path),)
+    )
+    try:
+        rows = conn.execute(query).fetchall()
+    finally:
+        conn.execute("DETACH DATABASE listed_building_check")
+
+    failures = [
+        {
+            "organisation_entity": organisation_entity,
+            "entity": entity,
+            "reference": reference,
+            "name": name,
+            "listed_building_name": listed_building_name,
+            "lbo_end_date": lbo_end_date,
+            "lb_end_date": lb_end_date,
+        }
+        for entity, reference, name, organisation_entity, listed_building_name, lbo_end_date, lb_end_date in rows
+        # the listed-building name must be a real name too - swapping one placeholder
+        # for another is not a fix worth asking an organisation to make
+        # if _normalise_name(name) in placeholder_set
+        # and _normalise_name(listed_building_name) not in placeholder_set
+    ]
+
+    failures.sort(
+        key=lambda failure: (
+            failure["organisation_entity"] or "",
+            failure["reference"] or "",
+            failure["entity"] or "",
+            failure["lbo_end_date"] or "",
+            failure["lb_end_date"] or "",
+        )
+    )
+
+    result = len(failures) == 0
+    message = (
+        f"{len(failures)} listed building outlines have a blank end date "
+        "but their linked listed buildings have an end date"
+    )
+    details = {
+        "failures": failures,
+        "field": "end_date",
+        "actual": len(failures),
+        "expected": 0,
     }
 
     return result, message, details

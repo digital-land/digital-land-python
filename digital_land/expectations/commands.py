@@ -26,7 +26,8 @@ def run_dataset_checkpoint(
     checkpoint = DatasetCheckpoint(dataset, file_path, organisations)
     checkpoint.load(rules)
     prefetch_resources = any(
-        rule["operation"] == "count_deleted_entities" for rule in rules
+        rule["operation"] in ("count_deleted_entities", "check_stale_data")
+        for rule in rules
     )
     checkpoint.run(prefetch_resources=prefetch_resources)
     checkpoint.save(output_dir)

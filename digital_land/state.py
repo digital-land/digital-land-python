@@ -4,8 +4,8 @@ import json
 import hashlib
 from datetime import date
 from digital_land.collection import Collection
-from digital_land import __version__
 from digital_land.utils.dataset_resource_utils import resource_needs_processing
+from digital_land.utils.transform_keys import transform_keys
 
 # Read the file in 32MB chunks
 _chunk_size = 32 * 1024 * 1024
@@ -31,8 +31,9 @@ class State(dict):
         collection.load(directory=collection_dir)
 
         # Pre-compute once so counts and state dict share the same values
-        specification_hash = State.get_dir_hash(specification_dir)
-        pipeline_hash = State.get_dir_hash(pipeline_dir)
+        keys = transform_keys(pipeline_dir, specification_dir, strict=True)
+        specification_hash = keys.specification_hash
+        pipeline_hash = keys.config_hash
 
         return State(
             {
@@ -48,21 +49,21 @@ class State(dict):
                 "transform_count": State.get_transform_count(
                     collection,
                     dataset_resource_dir=dataset_resource_dir,
-                    current_code_version=__version__,
+                    current_code_version=keys.code_version,
                     current_config_hash=pipeline_hash,
                     current_specification_hash=specification_hash,
                 ),
                 "transform_count_by_dataset": State.get_transform_count_by_dataset(
                     collection,
                     dataset_resource_dir=dataset_resource_dir,
-                    current_code_version=__version__,
+                    current_code_version=keys.code_version,
                     current_config_hash=pipeline_hash,
                     current_specification_hash=specification_hash,
                 ),
                 "transform_resources": State.get_transform_resources_by_dataset(
                     collection,
                     dataset_resource_dir=dataset_resource_dir,
-                    current_code_version=__version__,
+                    current_code_version=keys.code_version,
                     current_config_hash=pipeline_hash,
                     current_specification_hash=specification_hash,
                 ),

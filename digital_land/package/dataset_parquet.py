@@ -633,10 +633,7 @@ class DatasetParquetPackage(Package):
             ]
         )
         json_statement = ", ".join(
-            [
-                f"CASE WHEN t1.{field} IS NOT NULL THEN REPLACE('{field}', '_', '-') ELSE NULL END, t1.{field}"
-                for field in json_fields
-            ]
+            f"'{field.replace('_', '-')}', t1.{field}" for field in json_fields
         )
 
         # define organisation query
@@ -663,7 +660,8 @@ class DatasetParquetPackage(Package):
                         t2.entity as organisation_entity,
                         {select_statement},
                         {null_fields_statement},
-                        json_object({json_statement}) as json,
+                        -- Merging into an empty object omits properties with null values.
+                        json_merge_patch('{{}}', json_object({json_statement})) as json,
                         CASE
                             WHEN t1.priority = 1 THEN 'some'
                             WHEN t1.priority = 2 THEN 'authoritative'
