@@ -13,4 +13,5 @@ def test_endpoint_scheama():
         "entry-date",
         "start-date",
         "end-date",
+        "environment",
     ]

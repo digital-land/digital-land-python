@@ -27,6 +27,7 @@ schemas = {
             "entry-date",
             "start-date",
             "end-date",
+            "environment",
         ],
         "key": "endpoint",
     },

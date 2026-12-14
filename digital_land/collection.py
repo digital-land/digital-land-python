@@ -590,6 +590,7 @@ class Collection:
                 "entry-date": self.entry_date(entry),
                 "start-date": self.start_date(entry),
                 "end-date": self.end_date(entry),
+                "environment": entry.get("environment", ""),
             }
         )
 
