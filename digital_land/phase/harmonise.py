@@ -154,6 +154,19 @@ FIELD_MIN_MAX_PAIRS = {
     ],
 }
 
+# earliest dates allowed for a field, replacing the default far past date
+# conservation areas were introduced by the Civic Amenities Act 1967
+FIELD_FAR_PAST_DATES = {
+    ("conservation-area", "designation-date"): date(1967, 1, 1),
+}
+
+# (earlier field, later field, issue type) where the later date must not be before the earlier date
+FIELD_DATE_ORDER_PAIRS = {
+    "conservation-area": [
+        ("designation-date", "start-date", "start-date before designation-date"),
+    ],
+}
+
 
 class HarmonisePhase(Phase):
     def __init__(
@@ -188,6 +201,10 @@ class HarmonisePhase(Phase):
         """Range limits to check a decimal field against, or {} for the datatype defaults."""
         return FIELD_DECIMAL_LIMITS.get((self.dataset, fieldname), {})
 
+    def far_past_date(self, fieldname):
+        """Dates before this are logged as far-past-date and blanked."""
+        return FIELD_FAR_PAST_DATES.get((self.dataset, fieldname), date(1799, 12, 31))
+
     def harmonise_field(self, fieldname, value):
         if not value:
             return ""
@@ -196,7 +213,7 @@ class HarmonisePhase(Phase):
         datatype_name = self.get_field_datatype_name(fieldname)
         if datatype_name == "datetime":
             # add defaullt configuration for datetime
-            far_past_date = date(1799, 12, 31)
+            far_past_date = self.far_past_date(fieldname)
             far_future_date = self._get_far_future_date(FAR_FUTURE_YEARS_AHEAD)
             datatype = datatype_factory(
                 datatype_name=datatype_name,
@@ -358,6 +375,23 @@ class HarmonisePhase(Phase):
                         max_value,
                         f"{max_field} ({max_value}) must not be less than "
                         f"{min_field} ({min_value})",
+                    )
+
+            # check later dates are not before earlier dates
+            # only when both are given - invalid and far past dates have already been blanked
+            for earlier_field, later_field, issue_type in FIELD_DATE_ORDER_PAIRS.get(
+                self.dataset, []
+            ):
+                earlier_value = o.get(earlier_field, "")
+                later_value = o.get(later_field, "")
+                # harmonised dates are YYYY-MM-DD so compare as strings
+                if earlier_value and later_value and later_value < earlier_value:
+                    self.issues.log_issue(
+                        later_field,
+                        issue_type,
+                        later_value,
+                        f"{later_field} ({later_value}) must not be before "
+                        f"{earlier_field} ({earlier_value})",
                     )
 
             # migrate wikipedia URLs to a reference compatible with dbpedia CURIEs with a wikipedia-en prefix

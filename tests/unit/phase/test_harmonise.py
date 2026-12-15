@@ -609,3 +609,124 @@ def test_harmonise_max_less_than_min_only_applies_to_brownfield_land():
     list(h.process(reader))
 
     assert issues.rows == []
+
+
+def test_harmonise_conservation_area_start_date_before_designation_date():
+    issues = IssueLog()
+    h = HarmonisePhase(
+        field_datatype_map={"designation-date": "datetime", "start-date": "datetime"},
+        issues=issues,
+        dataset="conservation-area",
+    )
+    reader = FakeDictReader(
+        [{"designation-date": "1990-10-24", "start-date": "1990-10-23"}]
+    )
+
+    output = list(h.process(reader))
+
+    assert output[0]["row"] == {
+        "designation-date": "1990-10-24",
+        "start-date": "1990-10-23",
+    }, "values unchanged"
+    assert len(issues.rows) == 1
+    assert issues.rows[0]["field"] == "start-date"
+    assert issues.rows[0]["issue-type"] == "start-date before designation-date"
+    assert issues.rows[0]["value"] == "1990-10-23"
+
+
+@pytest.mark.parametrize(
+    "designation_date,start_date",
+    [
+        ("1990-10-23", "1990-10-24"),  # start-date later
+        ("1990-10-24", "1990-10-24"),  # same date
+        ("", "1990-10-24"),  # designation-date blank
+        ("1990-10-24", ""),  # start-date blank
+        ("", ""),  # both blank
+        # invalid dates are logged as invalid date only
+        ("not a date", "1990-10-24"),
+        ("1990-10-24", "not a date"),
+        # designation-date far past is logged as far-past-date only
+        ("1899-12-30", "1975-07-16"),
+    ],
+)
+def test_harmonise_conservation_area_start_date_before_designation_date_not_flagged(
+    designation_date, start_date
+):
+    issues = IssueLog()
+    h = HarmonisePhase(
+        field_datatype_map={"designation-date": "datetime", "start-date": "datetime"},
+        issues=issues,
+        dataset="conservation-area",
+    )
+    reader = FakeDictReader(
+        [{"designation-date": designation_date, "start-date": start_date}]
+    )
+
+    list(h.process(reader))
+
+    assert "start-date before designation-date" not in [
+        issue["issue-type"] for issue in issues.rows
+    ]
+
+
+def test_harmonise_start_date_before_designation_date_only_applies_to_conservation_area():
+    issues = IssueLog()
+    h = HarmonisePhase(
+        field_datatype_map={"designation-date": "datetime", "start-date": "datetime"},
+        issues=issues,
+        dataset="tree-preservation-zone",
+    )
+    reader = FakeDictReader(
+        [{"designation-date": "1990-10-24", "start-date": "1990-10-23"}]
+    )
+
+    list(h.process(reader))
+
+    assert issues.rows == []
+
+
+@pytest.mark.parametrize(
+    "value,expected,flagged",
+    [
+        ("1899-12-30", "", True),
+        ("1966-12-31", "", True),
+        ("1967-01-01", "1967-01-01", False),
+        ("1975-07-16", "1975-07-16", False),
+    ],
+)
+def test_harmonise_conservation_area_designation_date_far_past(
+    value, expected, flagged
+):
+    issues = IssueLog()
+    h = HarmonisePhase(
+        field_datatype_map={"designation-date": "datetime"},
+        issues=issues,
+        dataset="conservation-area",
+    )
+
+    assert h.harmonise_field("designation-date", value) == expected
+    assert (
+        "far-past-date" in [issue["issue-type"] for issue in issues.rows]
+    ) == flagged
+
+
+@pytest.mark.parametrize(
+    "dataset,fieldname",
+    [
+        # start-date keeps the default
+        ("conservation-area", "start-date"),
+        # other datasets keep the default
+        ("tree-preservation-zone", "designation-date"),
+    ],
+)
+def test_harmonise_far_past_date_default(dataset, fieldname):
+    issues = IssueLog()
+    h = HarmonisePhase(
+        field_datatype_map={fieldname: "datetime"},
+        issues=issues,
+        dataset=dataset,
+    )
+
+    assert h.harmonise_field(fieldname, "1899-12-30") == "1899-12-30"
+    assert h.harmonise_field(fieldname, "1799-12-30") == ""
+    assert [issue["issue-type"] for issue in issues.rows] == ["far-past-date"]
