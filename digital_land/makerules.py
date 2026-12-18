@@ -9,7 +9,7 @@
 from enum import Enum
 
 from digital_land.utils.transform_keys import transform_keys
-from digital_land.utils.dataset_resource_utils import resource_needs_processing
+from digital_land.utils.dataset_resource_utils import needs_transform
 
 
 class ProcessingOption(Enum):
@@ -87,14 +87,7 @@ def pipeline_makerules(
             dataset: {
                 resource
                 for resource in resources
-                if resource_needs_processing(
-                    dataset_resource_dir,
-                    dataset,
-                    resource,
-                    keys.code_version,
-                    keys.config_hash,
-                    keys.specification_hash,
-                )
+                if needs_transform(dataset_resource_dir, dataset, resource, keys)
             }
             for dataset, resources in dataset_resource.items()
         }
