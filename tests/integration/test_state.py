@@ -4,7 +4,9 @@ import pytest
 from datetime import date
 
 from digital_land.collection import Collection
+from digital_land.log import DatasetResourceLog
 from digital_land.state import State
+from digital_land.utils.transform_keys import transform_keys
 
 test_hash = "ed4c5979268ad880f7edbdc2047cfcfa6b9ee3b4"
 """
@@ -312,3 +314,43 @@ class TestState:
             "resource2",
             "resource3",
         }
+
+    def test_build_skips_resources_whose_log_matches_the_transform_keys(
+        self, collection_with_transforms, tmp_path
+    ):
+        collection_dir, _ = collection_with_transforms
+        specification_dir = tmp_path / "specification"
+        specification_dir.mkdir()
+        pipeline_dir = tmp_path / "pipeline"
+        pipeline_dir.mkdir()
+        resource_dir = tmp_path / "resource"
+        resource_dir.mkdir()
+        dataset_resource_dir = tmp_path / "dataset-resource"
+        (dataset_resource_dir / "dataset1").mkdir(parents=True)
+
+        keys = transform_keys(str(pipeline_dir), str(specification_dir))
+        log = DatasetResourceLog(dataset="dataset1", resource="resource1")
+        log.code_version = "an older code version"
+        log.config_hash = keys.config_hash
+        log.specification_hash = keys.specification_hash
+        log.transform_version = keys.transform_version
+        log.save(dataset_resource_dir / "dataset1" / "resource1.csv")
+
+        test_state = State.build(
+            str(specification_dir),
+            str(collection_dir),
+            str(pipeline_dir),
+            str(resource_dir),
+            True,
+            dataset_resource_dir=str(dataset_resource_dir),
+        )
+
+        assert test_state["transform_resources"] == {
+            "dataset1": ["resource2"],
+            "dataset2": ["resource2", "resource3"],
+        }
+        assert test_state["transform_count_by_dataset"] == {
+            "dataset1": 1,
+            "dataset2": 2,
+        }
+        assert test_state["transform_count"] == 3

@@ -4,7 +4,7 @@ import json
 import hashlib
 from datetime import date
 from digital_land.collection import Collection
-from digital_land.utils.dataset_resource_utils import resource_needs_processing
+from digital_land.utils.dataset_resource_utils import needs_transform
 from digital_land.utils.transform_keys import transform_keys
 
 # Read the file in 32MB chunks
@@ -49,23 +49,17 @@ class State(dict):
                 "transform_count": State.get_transform_count(
                     collection,
                     dataset_resource_dir=dataset_resource_dir,
-                    current_code_version=keys.code_version,
-                    current_config_hash=pipeline_hash,
-                    current_specification_hash=specification_hash,
+                    keys=keys,
                 ),
                 "transform_count_by_dataset": State.get_transform_count_by_dataset(
                     collection,
                     dataset_resource_dir=dataset_resource_dir,
-                    current_code_version=keys.code_version,
-                    current_config_hash=pipeline_hash,
-                    current_specification_hash=specification_hash,
+                    keys=keys,
                 ),
                 "transform_resources": State.get_transform_resources_by_dataset(
                     collection,
                     dataset_resource_dir=dataset_resource_dir,
-                    current_code_version=keys.code_version,
-                    current_config_hash=pipeline_hash,
-                    current_specification_hash=specification_hash,
+                    keys=keys,
                 ),
             }
         )
@@ -135,16 +129,14 @@ class State(dict):
     def get_transform_count(
         collection: Collection,
         dataset_resource_dir=None,
-        current_code_version=None,
-        current_config_hash=None,
-        current_specification_hash=None,
+        keys=None,
     ):
         """Calculate the number of transformations that need to be completed.
 
         Retired resources with no replacement are excluded. When
-        dataset_resource_dir is provided, only resources whose existing log
-        differs from the current code version, config hash, or specification hash
-        are counted. If None, all active resources are counted.
+        dataset_resource_dir is provided, only resources that needs_transform
+        says need transforming, given keys, are counted. If None, all active
+        resources are counted.
         """
         dataset_resource = State._active_dataset_resources(collection)
 
@@ -155,29 +147,20 @@ class State(dict):
             1
             for dataset, resources in dataset_resource.items()
             for resource in resources
-            if resource_needs_processing(
-                dataset_resource_dir,
-                dataset,
-                resource,
-                current_code_version,
-                current_config_hash,
-                current_specification_hash,
-            )
+            if needs_transform(dataset_resource_dir, dataset, resource, keys)
         )
 
     def get_transform_count_by_dataset(
         collection: Collection,
         dataset_resource_dir=None,
-        current_code_version=None,
-        current_config_hash=None,
-        current_specification_hash=None,
+        keys=None,
     ):
         """Calculate the number of transformations needed per dataset.
 
         Retired resources with no replacement are excluded. When
-        dataset_resource_dir is provided, only resources whose existing log
-        differs from the current code version, config hash, or specification hash
-        are counted. If None, all active resources are counted.
+        dataset_resource_dir is provided, only resources that needs_transform
+        says need transforming, given keys, are counted. If None, all active
+        resources are counted.
         """
         dataset_resource = State._active_dataset_resources(collection)
         transform_count_by_dataset = {}
@@ -188,30 +171,21 @@ class State(dict):
                 transform_count_by_dataset[dataset] = sum(
                     1
                     for resource in resources
-                    if resource_needs_processing(
-                        dataset_resource_dir,
-                        dataset,
-                        resource,
-                        current_code_version,
-                        current_config_hash,
-                        current_specification_hash,
-                    )
+                    if needs_transform(dataset_resource_dir, dataset, resource, keys)
                 )
         return transform_count_by_dataset
 
     def get_transform_resources_by_dataset(
         collection: Collection,
         dataset_resource_dir=None,
-        current_code_version=None,
-        current_config_hash=None,
-        current_specification_hash=None,
+        keys=None,
     ):
         """Get the resource hashes that need transformation per dataset.
 
         Retired resources with no replacement are excluded. When
-        dataset_resource_dir is provided, only resources whose existing log
-        differs from the current code version, config hash, or specification hash
-        are included. If None, all active resources are included.
+        dataset_resource_dir is provided, only resources that needs_transform
+        says need transforming, given keys, are included. If None, all active
+        resources are included.
 
         Returns a dict mapping dataset name to a sorted list of resource hashes.
         """
@@ -225,14 +199,7 @@ class State(dict):
                 resources_by_dataset[dataset] = sorted(
                     resource
                     for resource in resources
-                    if resource_needs_processing(
-                        dataset_resource_dir,
-                        dataset,
-                        resource,
-                        current_code_version,
-                        current_config_hash,
-                        current_specification_hash,
-                    )
+                    if needs_transform(dataset_resource_dir, dataset, resource, keys)
                 )
         return resources_by_dataset
 
