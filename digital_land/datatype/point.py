@@ -7,11 +7,14 @@ class PointDataType(WktDataType):
     def normalise(
         self, values, default="", issues=None, boundary=None, check_boundary=True
     ):
+        log_value = ",".join(values) if isinstance(values, list) else values
         try:
             # Try to load the value as WKT
             point = shapely.wkt.loads(values)
             if not isinstance(point, Point):
-                issues.log("Unexpected geom type", values, "Geometry must be a point")
+                issues.log(
+                    "Unexpected geom type", log_value, "Geometry must be a point"
+                )
                 return ""
         except shapely.errors.ShapelyError:
             # If loading as WKT fails, assume it's a pair of coordinates
@@ -20,7 +23,7 @@ class PointDataType(WktDataType):
             except Exception:
                 issues.log(
                     "invalid WKT",
-                    values,
+                    log_value,
                     "Geometry must be in Well-Known Text (WKT) format",
                 )
                 return default
