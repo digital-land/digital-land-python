@@ -50,6 +50,48 @@ def test_convert_phase_process_converts_a_json_array(input_data, tmp_path: Path)
     ), "the number of rows in the input and output files should be the same"
 
 
+def test_convert_phase_process_detects_pretty_printed_json_array(tmp_path: Path):
+    """
+    A pretty-printed array has whitespace between "[" and the first "{".
+    Written like Windows PowerShell ConvertTo-Json output saved as UTF-8:
+    a byte order mark, CRLF line endings and two spaces after each colon.
+    """
+    input_path = tmp_path / "input.json"
+    content = "\r\n".join(
+        [
+            "[",
+            "    {",
+            '        "reference":  "A4_011",',
+            '        "name":  "Vicarage Lane"',
+            "    },",
+            "    {",
+            '        "reference":  "A4_006",',
+            '        "name":  "Ashleigh Road"',
+            "    }",
+            "]",
+        ]
+    )
+    input_path.write_bytes(content.encode("utf-8-sig"))
+
+    output_path = tmp_path / "output.csv"
+    dataset_resource_log = DatasetResourceLog()
+
+    convert_phase = ConvertPhase(
+        path=input_path,
+        dataset_resource_log=dataset_resource_log,
+        converted_resource_log=ConvertedResourceLog(),
+        output_path=output_path,
+    )
+    convert_phase.process()
+
+    assert dataset_resource_log.mime_type.startswith("application/json")
+    assert output_path.exists(), "the json should have been converted to csv"
+
+    output_df = pd.read_csv(output_path)
+    assert list(output_df.columns) == ["reference", "name"]
+    assert list(output_df["reference"]) == ["A4_011", "A4_006"]
+
+
 @pytest.fixture
 def http_server():
     """A local HTTP server that records the paths it is asked for."""

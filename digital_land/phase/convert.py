@@ -311,7 +311,7 @@ class ConvertPhase(Phase):
         f = read_csv(input_path, encoding)
         if self.dataset_resource_log is not None:
             self.dataset_resource_log.mime_type = "text/csv" + self.charset
-        content = f.read(10)
+        content = f.read(100)
         f.seek(0)
         converted_csv_file = None
 
@@ -335,7 +335,8 @@ class ConvertPhase(Phase):
                 logging.warning("conversion from XML to CSV failed")
                 return None
 
-        elif content.lower().startswith("{") or content.lower().startswith("[{"):
+        # ignore whitespace so pretty-printed JSON such as "[\n    {" is detected
+        elif "".join(content.split()).startswith(("{", "[{")):
             logging.debug("%s looks like json", input_path)
             if self.dataset_resource_log is not None:
                 self.dataset_resource_log.mime_type = "application/json" + self.charset
