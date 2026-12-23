@@ -267,6 +267,16 @@ def test_wkt_point_missing_values():
     assert issue_type(issues) == "invalid WKT"
 
 
+def test_point_invalid_coordinates_logs_value_as_string():
+    point = PointDataType()
+    issues = IssueLog()
+
+    assert point.normalise(["abc", "51.4"], issues=issues) == ""
+    issue = issues.rows.pop()
+    assert issue["issue-type"] == "invalid WKT"
+    assert issue["value"] == "abc,51.4"
+
+
 def test_normalise_invalid_boundary_geometry_type_throws_error():
     wkt = PointDataType()
     issues = IssueLog()
