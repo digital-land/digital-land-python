@@ -11,6 +11,7 @@ from shapely.validation import explain_validity, make_valid
 from pyproj import Transformer
 from pyproj.transformer import TransformerGroup
 from .datatype import DataType
+from pathlib import Path
 
 # use PyProj to transform coordinates between systems
 # https://pyproj4.github.io/pyproj/stable/api/transformer.html#transformer
@@ -28,9 +29,12 @@ osgb_to_wgs84 = Transformer.from_crs(27700, 4326, always_xy=True)
 # https://epsg.io/4326
 mercator_to_wgs84 = Transformer.from_crs(3857, 4326, always_xy=True)
 
+# England and Wales: ONS Countries (December 2024) BUC, OGL v3,
+# buffered by 5km and simplified to 500m
 DEFAULT_BOUNDARY = shapely.wkt.loads(
-    "POLYGON ((2.95 56, 2.95 49.5, -7 49.5, -7 53.4, -4 53.4, -4 56, 2.95 56))"
+    (Path(__file__).parent / "england-and-wales-boundary.wkt").read_text()
 )
+shapely.prepare(DEFAULT_BOUNDARY)
 
 
 def degrees_like(x, y):
@@ -120,7 +124,7 @@ def parse_wkt(value, boundary, check_boundary=True):
 
     x, y = first_point[:2]
 
-    if boundary == DEFAULT_BOUNDARY:
+    if boundary is DEFAULT_BOUNDARY:
         boundary_issue_info = "England"
         boundary_message = "Geometry must be in England"
     else:
