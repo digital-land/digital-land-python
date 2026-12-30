@@ -712,3 +712,43 @@ def test_normalise_geometry_valid_unchanged():
 
     assert fixed_geom.is_valid
     assert fixed_geom.wkt == output_wkt.wkt
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "POINT(-3.18 51.48)",  # Cardiff
+        "POINT(-6.3 49.92)",  # Isles of Scilly
+        "POINT(-4.67 51.18)",  # Lundy
+    ],
+)
+def test_default_boundary_accepts_england_and_wales(value):
+    geometry, issues = parse_wkt(value, DEFAULT_BOUNDARY)
+
+    assert geometry is not None
+    assert issues == []
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "POINT(-6.8 49.6)",  # sea south-west of the Isles of Scilly
+        "POINT(2.5 54)",  # North Sea
+        "POINT(-3.19 55.95)",  # Edinburgh
+    ],
+)
+def test_default_boundary_rejects_points_outside_england_and_wales(value):
+    geometry, issues = parse_wkt(value, DEFAULT_BOUNDARY)
+
+    assert geometry is None
+    assert issues == [("WGS84 out of bounds of England", "Geometry must be in England")]
+
+
+def test_default_boundary_corrects_swapped_easting_and_northing():
+    # near Berwick-upon-Tweed, which is easting 400000, northing 650000
+    # unswapped, this is in the North Sea off Norfolk
+    geometry, issues = parse_wkt("POINT(650000 400000)", DEFAULT_BOUNDARY)
+
+    assert issues == [("OSGB flipped", None)]
+    assert geometry.x == pytest.approx(-2.0, abs=0.01)
+    assert geometry.y == pytest.approx(55.74, abs=0.01)
